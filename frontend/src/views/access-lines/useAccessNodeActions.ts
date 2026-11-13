@@ -82,6 +82,7 @@ export function useAccessNodeActions(context: NodeActionContext) {
         cf_domain: primaryCf?.domain ?? '',
         domains,
       };
+      let savedId = editingNode.value?.id;
       if (editingNode.value) {
         await apiClient.updateAccessNode(editingNode.value.id, payload);
       } else {
@@ -89,11 +90,12 @@ export function useAccessNodeActions(context: NodeActionContext) {
         if (!agentToken) {
           throw new Error('请填写鉴权码');
         }
-        await apiClient.createAccessNode({ ...payload, agent_token: agentToken });
+        savedId = await apiClient.createAccessNode({ ...payload, agent_token: agentToken });
       }
       context.nodeDialogOpen.value = false;
-      await context.load();
+      try { await context.load(); } catch { ElMessage.warning('节点已保存，但刷新失败，请手动刷新'); }
       ElMessage.success(editingNode.value ? '中转节点已更新' : '中转节点已创建');
+      return savedId;
     } catch (error) {
       ElMessage.error(error instanceof Error ? error.message : '保存中转节点失败');
     } finally {

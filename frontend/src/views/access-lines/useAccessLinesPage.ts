@@ -243,8 +243,9 @@ export function useAccessLinesPage() {
       const lines = expandLocalExitLinePayloads(localExitForm.value, node.ipDirectAddress);
       const result = await apiClient.createLocalExitLines(node.id, lines);
       localExitDialogOpen.value = false;
-      await load();
+      try { await load(); } catch { ElMessage.warning('本机出口已保存，但刷新失败，请手动刷新'); }
       ElMessage.success(`已添加 ${result.createdCount} 条本机出口线路到出口管理`);
+      return result;
     } catch (error) {
       ElMessage.error(error instanceof Error ? error.message : '添加本机出口线路失败');
     } finally {
@@ -288,7 +289,7 @@ export function useAccessLinesPage() {
     try {
       const form = oneClickInstallForm.value;
       validateOneClickInstallForm(form);
-      await apiClient.createAccessNodeOneClickInstall({
+      const result = await apiClient.createAccessNodeOneClickInstall({
         name: form.nodeName.trim(),
         // 公网地址不再单独填写:由三个对外直连地址按 IP直连>域名直连>CF直连 推导
         // (优先直连 IP,避开拿 CF 域名当主机的老坑,Bug④)。
@@ -316,10 +317,11 @@ export function useAccessLinesPage() {
         forceReinstall: true,
       });
       oneClickInstallDialogOpen.value = false;
-      await load();
+      try { await load(); } catch { ElMessage.warning('安装任务已创建，但刷新失败，请到节点页查看进度'); }
       // 安装任务刚创建即为进行中,启动实时进度轮询,无需用户手动刷新。
       ensureDeploymentPolling();
       ElMessage.success('安装任务已创建');
+      return result;
     } catch (error) {
       ElMessage.error(error instanceof Error ? error.message : '创建安装任务失败');
     } finally {

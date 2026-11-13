@@ -13,7 +13,7 @@ import {
   type ExitEndpointSummary,
   type LineGroupSummary,
 } from "@/services/api";
-import { endpointAddress, lineConfigStatus } from "@/views/lines/lineStatus";
+import { bindingAddresses, lineConfigStatus } from "@/views/lines/lineStatus";
 const router = useRouter();
 const loading = ref(true);
 const saving = ref(false);
@@ -56,10 +56,7 @@ const rows = computed(() =>
       memberships,
       config: lineConfigStatus(binding.enabled, entry, node, exit),
       displayName: binding.name || binding.accessEntryName || "未命名线路",
-      address: endpointAddress(
-        entry?.cdnEnabled && entry.cdnHostname ? entry.cdnHostname : entry?.listenHost || "",
-        entry?.listenPort || 0,
-      ),
+      ...bindingAddresses(entry, exit),
       protocol: entry
         ? [entry.protocol.toUpperCase(), entry.transport.toUpperCase(), entry.security.toUpperCase()].filter(Boolean).join(" · ")
         : "待配置",
@@ -72,7 +69,7 @@ const filtered = computed(() => {
     (row) =>
       (!nodeFilter.value || row.accessNodeId === nodeFilter.value) &&
       (!statusFilter.value || row.config.label === statusFilter.value) &&
-      (!q || [row.displayName, row.accessNodeName, row.exitEndpointName, row.address].some((value) => value.toLowerCase().includes(q))),
+      (!q || [row.displayName, row.accessEntryName, row.accessNodeName, row.exitEndpointName, row.entryAddress, row.exitAddress].some((value) => value.toLowerCase().includes(q))),
   );
 });
 const paged = computed(() => filtered.value.slice((page.value - 1) * pageSize, page.value * pageSize));
@@ -204,19 +201,19 @@ function editEntry(id: string) {
           </button></template
         ></el-table-column
       >
-      <el-table-column label="入口节点" min-width="150"
+      <el-table-column label="入口" min-width="150"
         ><template #default="{ row }"
           ><div class="line-cell">
-            <span>{{ row.accessNodeName || "未配置" }}</span
-            ><small>{{ row.address }}</small>
+            <span>{{ row.accessEntryName || row.accessNodeName || "未配置" }}</span
+            ><small>{{ row.accessNodeName || "未配置" }}</small>
           </div></template
         ></el-table-column
       >
-      <el-table-column label="出口" min-width="145"
+      <el-table-column label="出口地址" min-width="210"
         ><template #default="{ row }"
           ><div class="line-cell">
-            <span>{{ row.exitEndpointName || "未配置" }}</span
-            ><small>{{ row.exit?.outboundType.toUpperCase() || "—" }}</small>
+            <span>{{ row.exitAddress }}</span
+            ><small>{{ row.exitEndpointName || "未配置" }} · {{ row.exit?.outboundType.toUpperCase() || "—" }}</small>
           </div></template
         ></el-table-column
       >
@@ -257,7 +254,7 @@ function editEntry(id: string) {
         </header>
         <div class="line-path">
           <div>
-            <small>客户端公布入口</small><strong>{{ row.address }}</strong>
+            <small>入口</small><strong>{{ row.accessEntryName || "未配置" }}</strong>
           </div>
           <el-icon><ArrowRight /></el-icon>
           <div>
@@ -265,7 +262,7 @@ function editEntry(id: string) {
           </div>
           <el-icon><ArrowRight /></el-icon>
           <div>
-            <small>出口</small><strong>{{ row.exitEndpointName }}</strong>
+            <small>出口地址</small><strong>{{ row.exitAddress }}</strong><small>{{ row.exitEndpointName || "未配置" }}</small>
           </div>
         </div>
         <footer>
@@ -313,7 +310,7 @@ function editEntry(id: string) {
       </div>
       <div class="line-drawer-route">
         <div>
-          <small>客户端公布入口</small><strong>{{ selected.address }}</strong>
+          <small>客户端公布入口</small><strong>{{ selected.entryAddress }}</strong>
         </div>
         <el-icon><ArrowRight /></el-icon>
         <div>
@@ -321,10 +318,11 @@ function editEntry(id: string) {
         </div>
         <el-icon><ArrowRight /></el-icon>
         <div>
-          <small>出口</small><strong>{{ selected.exitEndpointName }}</strong>
+          <small>出口地址</small><strong>{{ selected.exitAddress }}</strong><small>{{ selected.exitEndpointName || "未配置" }}</small>
         </div>
       </div>
       <el-descriptions :column="1" border
+        ><el-descriptions-item label="入口名称">{{ selected.accessEntryName || "未配置" }}</el-descriptions-item
         ><el-descriptions-item label="访问分组">{{
           selected.memberships.map((g) => g.name).join("、") || "未加入分组"
         }}</el-descriptions-item

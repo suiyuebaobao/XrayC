@@ -91,6 +91,12 @@ export const router = createRouter({
           meta: { admin: true },
         },
         {
+          path: 'admin/quick-setup',
+          name: 'quick-setup',
+          component: () => import('@/views/QuickSetupPage.vue'),
+          meta: { admin: true },
+        },
+        {
           path: 'admin/access-entries',
           name: 'access-entries',
           component: () => import('@/views/AccessEntriesPage.vue'),

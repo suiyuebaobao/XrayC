@@ -6,6 +6,7 @@ import { apiClient, type ExitEndpointSummary, type ExitResourceSummary, type Nod
 import { defaultOutboundConfig, ensureNoHongKongHysteria, outboundOptionsForRegion, parseJsonObject, protocolConfigHint, validateProtocolConfig, vlessSecurityFromConfigText, setVlessOutboundSecurity, vlessSecurityOptions } from '@/views/exit-pools/exitPoolsPageHelpers';
 import { localExitVlessSecurityOptionsForDomainKind } from '@/views/access-lines/localExitLines';
 import { formatJson } from '@/views/line-pool/format';
+import { isNodeLocalResource } from '@/views/shared/exitOwnership';
 
 const visible = defineModel<boolean>({ required: true });
 const props = defineProps<{
@@ -21,7 +22,7 @@ const loadError = ref('');
 const endpoint = ref<ExitEndpointSummary>();
 const resource = ref<ExitResourceSummary>();
 const domains = ref<NodeDomain[]>([]);
-const isLocal = computed(() => resource.value?.ownership === 'self_hosted');
+const isLocal = computed(() => isNodeLocalResource(resource.value));
 const title = computed(() => isLocal.value ? '编辑本机出口线路' : '查看/编辑线路');
 const form = reactive({ name: '', host: '', port: 443, enabled: true, region: '', provider: '',
   outboundType: 'socks' as ThirdPartyExitEndpointOutboundType, nodeDomainId: '',
@@ -50,8 +51,7 @@ watch(() => [visible.value, props.endpointId], async () => {
     if (selected.outboundType === 'direct') throw new Error('历史 direct 线路只读，请新建普通线路替换。');
     let nodeDomainId = '';
     let nodeDomains: NodeDomain[] = [];
-    if (owner.ownership === 'self_hosted') {
-      if (!owner.accessNodeId) throw new Error('本机出口缺少所属节点。');
+    if (isNodeLocalResource(owner)) {
       const [localLines, nodes] = await Promise.all([
         apiClient.listLocalExitLines(owner.accessNodeId),
         props.node?.id === owner.accessNodeId ? Promise.resolve([props.node])

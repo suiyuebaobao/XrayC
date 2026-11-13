@@ -20,15 +20,32 @@ install_packages() {
   fi
 }
 
+compose_v2_available() {
+  local version
+  if version="$(docker_run compose version --short 2>/dev/null)" \
+    && [[ "$version" =~ ^v?([0-9]+)\. ]] \
+    && (( 10#${BASH_REMATCH[1]} >= 2 )); then
+    return 0
+  fi
+  if version="$(run_root docker-compose version --short 2>/dev/null)" \
+    && [[ "$version" =~ ^v?([0-9]+)\. ]] \
+    && (( 10#${BASH_REMATCH[1]} >= 2 )); then
+    return 0
+  fi
+  return 1
+}
+
 install_compose() {
-  if docker_run compose version >/dev/null 2>&1 || command -v docker-compose >/dev/null 2>&1; then
+  # 顶层 name 等生成配置要求 Compose v2+；存在 v1 命令不代表可用。
+  if compose_v2_available; then
     return 0
   fi
 
   log "installing Docker Compose"
   if command -v apt-get >/dev/null 2>&1; then
     run_root env DEBIAN_FRONTEND=noninteractive apt-get update
-    run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-plugin \
+    run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-v2 \
+      || run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose-plugin \
       || run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y docker-compose
   elif command -v dnf >/dev/null 2>&1; then
     run_root dnf install -y docker-compose-plugin || run_root dnf install -y docker-compose
@@ -40,7 +57,7 @@ install_compose() {
     die "unsupported package manager; install Docker Compose manually"
   fi
 
-  if docker_run compose version >/dev/null 2>&1 || command -v docker-compose >/dev/null 2>&1; then
+  if compose_v2_available; then
     return 0
   fi
 

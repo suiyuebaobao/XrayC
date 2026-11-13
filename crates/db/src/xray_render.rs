@@ -188,7 +188,12 @@ pub(crate) fn build_access_config_with_probe_policy(
         .into_iter()
         .filter_map(|endpoint_id| {
             find_endpoint(data, endpoint_id).and_then(|endpoint| {
-                let protocol = xray_exit_protocol_for_endpoint(endpoint)?;
+                // 当前节点消费自己的本机出口时直接出网；对外出口服务仍保留原协议。
+                let protocol = if is_self_hosted_local_exit(endpoint, node_id) {
+                    XrayExitProtocol::Direct
+                } else {
+                    xray_exit_protocol_for_endpoint(endpoint)?
+                };
                 Some(XrayExitEndpoint {
                     id: endpoint.id.to_string(),
                     tag: exit_endpoint_tag(endpoint.id),
@@ -495,8 +500,8 @@ pub(crate) fn probe_state_blocks_endpoint(
         .unwrap_or(false)
 }
 
-/// 判定出口是否为「当前节点自有的本机出口(self_hosted)」:owner==当前节点 → 中转直接连它走环回 lo。
-/// 限速带 mark 出站对这类出口须折叠成 freedom 直连,否则 mark 落不到 eth0、限速器抓不到(详见调用处注释)。
+/// 当前节点自有的 self_hosted 出口消费侧统一直连，跨节点或外部出口保留原协议。
+/// 限速出站同时保留 mark，让出网包继续进入 eth0 限速器(详见调用处注释)。
 fn is_self_hosted_local_exit(endpoint: &ExitEndpoint, node_id: Uuid) -> bool {
     endpoint
         .ownership

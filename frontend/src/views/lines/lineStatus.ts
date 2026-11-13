@@ -14,3 +14,20 @@ export function endpointAddress(host: string, port: number) {
   if (!host) return "地址未配置";
   return `${host.includes(":") && !host.startsWith("[") ? `[${host}]` : host}:${port}`;
 }
+
+// 管理端绑定列表分开读取入口与出口；出口资料缺失时不能拿入口地址替代。
+export function bindingAddresses(
+  entry?: Pick<AccessEntrySummary, "cdnEnabled" | "cdnHostname" | "listenHost" | "listenPort">,
+  exit?: Pick<ExitEndpointSummary, "host" | "port" | "hostRedacted">,
+) {
+  const entryAddress = endpointAddress(
+    entry?.cdnEnabled && entry.cdnHostname ? entry.cdnHostname : entry?.listenHost || "",
+    entry?.listenPort || 0,
+  );
+  if (exit?.hostRedacted) return { entryAddress, exitAddress: "出口地址已隐藏" };
+  if (!exit?.host?.trim()) return { entryAddress, exitAddress: "出口地址未配置" };
+  const exitAddress = Number.isInteger(exit.port) && exit.port > 0 && exit.port <= 65535
+    ? endpointAddress(exit.host, exit.port)
+    : `${exit.host}（端口未配置）`;
+  return { entryAddress, exitAddress };
+}

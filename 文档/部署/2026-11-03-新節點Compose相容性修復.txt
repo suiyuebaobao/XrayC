@@ -1,0 +1,33 @@
+2026-11-03 新節點 Compose 相容性修復
+
+處理對象：一台新接入的 Ubuntu 中轉節點。
+
+根因
+新節點為 Ubuntu 24.04，Docker 已安裝，但只有 docker-compose 1.29.2，沒有 docker compose 插件。
+安裝器寫出的 Compose 檔含頂層 name/services；原機 config 驗證明確報 name 不符合規格。安裝器僅以 docker-compose 命令存在判斷就緒，錯誤接受 v1，導致準備環境失敗；並非根據畫面籠統的 SSH 失敗訊息猜測。
+
+此節點已完成的修復
+1. 備份現有 env、Compose、Xray 設定、state 與日誌；保留前次失敗的備份目錄。
+2. 使用 Ubuntu 套件補裝 docker-compose-v2 2.40.3，僅新增這個套件，未升級或移除其他套件。Compose config 驗證通過，Docker daemon PID 未變。
+3. 沿用已下載的製品、既有節點 ID 與鑑權碼、現有 Compose 設定，啟動該節點的 xray-core 與 access-agent，未重新下載或重裝其他系統。
+4. 依原失敗任務的名稱、IP 與連接埠，用既有管理 API 完成節點登記，HTTP 201；節點 ID 與安裝端一致，未建立另一份身分。
+5. 面板實測 status/health_status=healthy，心跳新鮮、config_dirty=false、config_synced=true；Agent 已保存配置狀態。兩個新服務運行中，重啟次數均為 0。
+
+保留與範圍
+安裝前此新節點沒有 Docker 容器；本輪僅啟動本節點兩個服務，失敗檔案、服務日誌及備份保留。
+管理 API 比對原兩節點的身分、連接設定、desired/applied config hash 與 dirty 狀態不變；既有線路、出口池及分組設定不變，僅新增本節點。以穩定 UUID 對齊資料，排除顯示序號與自然變動的流量、探測觀測欄位；未為核對而重新探測或產生代理測試流量。
+原失敗安裝任務、步驟、錯誤與結果記錄保持原樣，未把失敗歷史改寫為成功。
+本輪是新增節點接入，不宣稱已替它新增業務入口、出口綁定、套餐或完成代理出網驗收；未操作原用戶或既有訂閱。
+控制端只透過已有授權 API 讀取及登記此節點，未在控制端執行 SSH 命令、替換容器或變更網絡。
+
+程式修正階段
+工作區 scripts/lib/deploy-access-agent/tooling.sh 已修正版本判斷，只接受 Compose v2+，Ubuntu 優先安裝 docker-compose-v2，保留原有套件及 static fallback。
+唯一針對性檢查 bash scripts/test-agent-compose-version.sh 通過：拒絕 v1、已有 v2/新版 standalone 不重裝、Ubuntu v2 優先及 static fallback 保留；使用純 shell fake，沒有在本機安裝 Docker 或執行套件管理器。
+本機程式修正尚未發布到控制端；本節點已透過實際安裝 Compose v2 完成修復，不受此發布階段影響。
+
+證據
+完整備份、原始日誌與詳細證據均只在私有環境保存。
+私有原始設定、服務鑑權碼、SSH 帳密與管理 Token 未寫入此報告或公開程式。
+
+後續正式修正
+上述「本機程式尚未發布」屬本報告的前一輪處理狀態。其後在另一台新機重現相同問題，本輪已更新正式控制端實際使用的安裝器、來源及後續 API 映像，並經真實面板一鍵安裝成功，自動完成節點登記與配置同步；原系統保留比對通過。最新結果見「2026-11-03-一鍵安裝器Compose修復與新節點驗收.txt」。
