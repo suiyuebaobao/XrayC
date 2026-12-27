@@ -127,14 +127,14 @@ def xray_outbound(proxy: dict) -> dict:
         return {
             "tag": "proxy",
             "protocol": "vless",
-            "settings": {"vnext": [{"address": server, "port": port, "users": [user]}]},
+            "settings": {"address": server, "port": port, **user},
             "streamSettings": stream_settings(proxy),
         }
     if ptype == "trojan":
         return {
             "tag": "proxy",
             "protocol": "trojan",
-            "settings": {"servers": [{"address": server, "port": port, "password": text(proxy, "password")}]},
+            "settings": {"address": server, "port": port, "password": text(proxy, "password")},
             "streamSettings": stream_settings(proxy),
         }
     if ptype == "shadowsocks":
@@ -142,12 +142,10 @@ def xray_outbound(proxy: dict) -> dict:
             "tag": "proxy",
             "protocol": "shadowsocks",
             "settings": {
-                "servers": [{
-                    "address": server,
-                    "port": port,
-                    "method": text(proxy, "cipher", "method"),
-                    "password": text(proxy, "password"),
-                }]
+                "address": server,
+                "port": port,
+                "method": text(proxy, "cipher", "method"),
+                "password": text(proxy, "password"),
             },
         }
     raise SystemExit(f"unsupported protocol {ptype}")

@@ -150,6 +150,7 @@ function lineDisplayName(line: AccessLine) {
       </div>
     </template>
 
+    <el-alert v-if="node.configApplyError" type="error" :closable="false" show-icon :title="node.configApplyError" />
     <el-descriptions :column="4" border class="relay-card__stats">
       <el-descriptions-item label="运行入口数">{{ node.lines.length }}</el-descriptions-item>
       <el-descriptions-item label="运行入口">{{ node.boundLineNames.length ? node.boundLineNames.join('、') : '未创建' }}</el-descriptions-item>

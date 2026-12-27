@@ -14,6 +14,7 @@ use xrayc_xray_config::AccessConfig;
 
 use crate::config::AgentSettings;
 
+use super::apply::validate_runtime_config;
 use super::utils::candidate_config_path;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -21,6 +22,34 @@ pub(super) struct ActiveConfigCache {
     pub(super) node_id: String,
     pub(super) config_version: Option<String>,
     pub(super) config: Option<AccessConfig>,
+}
+
+/// 控制面版本只标识逻辑配置，不包含本地编译器和核心的版本。
+/// 升级后若旧格式已不被接受，就让首次心跳重新拉取，保留旧缓存供计量使用。
+pub(super) async fn startup_config_version(
+    settings: &AgentSettings,
+    cache: Option<&ActiveConfigCache>,
+) -> Option<String> {
+    let version = cache?.config_version.as_ref()?;
+    let rendered = fs::read_to_string(&settings.xray_config_path).ok()?;
+    let config: serde_json::Value = serde_json::from_str(&rendered).ok()?;
+    let legacy = config["outbounds"].as_array()?.iter().any(|outbound| {
+        let settings = &outbound["settings"];
+        match outbound["protocol"].as_str() {
+            Some("vless") => settings.get("vnext").is_some(),
+            Some("socks" | "http" | "trojan" | "shadowsocks") => settings.get("servers").is_some(),
+            _ => false,
+        }
+    });
+    // 不要求旧版核心重载仍可使用的配置。扁平格式在正常重启时也不额外执行命令。
+    if legacy
+        && validate_runtime_config(settings, settings.runtime_core, &rendered)
+            .await
+            .is_err()
+    {
+        return None;
+    }
+    Some(version.clone())
 }
 
 pub(super) fn load_active_config_cache(

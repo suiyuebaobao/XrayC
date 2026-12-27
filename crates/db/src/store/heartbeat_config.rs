@@ -121,4 +121,85 @@ impl PgStore {
         }
         Ok((response, node_id))
     }
+
+    // 配置回执和心跳使用同一套期望版本。迟到的失败不能覆盖更新版本的成功状态。
+    pub async fn record_config_result(
+        &self,
+        reported_node_id: Option<Uuid>,
+        config_version: Option<&str>,
+        success: bool,
+        message: Option<&str>,
+    ) -> Result<(), DbError> {
+        let Some(node_id) = reported_node_id else {
+            return Ok(());
+        };
+
+        if success {
+            sqlx::query(
+                r#"
+                UPDATE access_nodes
+                SET applied_config_hash = COALESCE($2, applied_config_hash),
+                    config_dirty = CASE
+                        WHEN $2 IS NOT NULL
+                         AND desired_config_hash IS NOT NULL
+                         AND desired_config_hash = $2
+                         AND (
+                            config_dirty_at IS NULL
+                            OR last_heartbeat_at IS NULL
+                            OR last_heartbeat_at >= config_dirty_at
+                         )
+                        THEN FALSE ELSE config_dirty END,
+                    config_dirty_at = CASE
+                        WHEN $2 IS NOT NULL
+                         AND desired_config_hash IS NOT NULL
+                         AND desired_config_hash = $2
+                         AND (
+                            config_dirty_at IS NULL
+                            OR last_heartbeat_at IS NULL
+                            OR last_heartbeat_at >= config_dirty_at
+                         )
+                        THEN NULL ELSE config_dirty_at END,
+                    config_dirty_reason = CASE
+                        WHEN $2 IS NOT NULL
+                         AND desired_config_hash IS NOT NULL
+                         AND desired_config_hash = $2
+                         AND (
+                            config_dirty_at IS NULL
+                            OR last_heartbeat_at IS NULL
+                            OR last_heartbeat_at >= config_dirty_at
+                         )
+                        THEN '' ELSE config_dirty_reason END
+                WHERE id = $1
+                "#,
+            )
+            .bind(node_id)
+            .bind(config_version)
+            .execute(&self.pool)
+            .await?;
+        } else {
+            // 区分 Agent 明确报告的失败与管理员触发的正常待同步，保留原有诊断。
+            let reason = format!("config_apply_failed: {}", message.unwrap_or_default())
+                .chars()
+                .take(500)
+                .collect::<String>();
+            sqlx::query(
+                r#"
+                UPDATE access_nodes
+                SET config_dirty = TRUE,
+                    config_dirty_at = now(),
+                    desired_config_hash = NULL,
+                    config_dirty_reason = $2
+                WHERE id = $1
+                  AND ($3::text IS NULL OR desired_config_hash IS NULL OR desired_config_hash = $3)
+                "#,
+            )
+            .bind(node_id)
+            .bind(reason)
+            .bind(config_version)
+            .execute(&self.pool)
+            .await?;
+        }
+
+        Ok(())
+    }
 }

@@ -184,4 +184,48 @@ async fn test_pg_access_routing_reports_heartbeat_health_in_node_status_when_dat
 
     assert_eq!(node["health_status"], "healthy");
     assert_eq!(node["status"], "healthy");
+
+    // 心跳仍然及时，验证失败不能显示健康，也不能覆盖之前应用成功的版本。
+    store.record_config_result(
+        Some(node_id), Some(&desired_config_hash), false,
+        Some("validate rendered runtime config failed: unsupported config file extension: current.json.pending"),
+    ).await.unwrap();
+    let retry = store
+        .heartbeat_json(Some(node_id), Some(&desired_config_hash))
+        .await
+        .unwrap();
+    assert_eq!(retry["config_status"]["required"], true);
+    let find_node = |routing: Value| {
+        routing["access_nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == node_id.to_string())
+            .unwrap()
+            .clone()
+    };
+    let failed = find_node(store.access_routing_json().await.unwrap());
+    assert_eq!(failed["health_status"], "degraded");
+    assert_eq!(failed["config_synced"], false);
+    assert_eq!(failed["applied_config_hash"], desired_config_hash);
+    assert_eq!(failed["health_reason"], failed["config_apply_error"]);
+    assert!(failed["health_reason"].as_str().unwrap().contains("扩展名"));
+    assert!(!failed["health_reason"]
+        .as_str()
+        .unwrap()
+        .contains("current.json"));
+
+    store
+        .record_config_result(Some(node_id), Some(&desired_config_hash), true, None)
+        .await
+        .unwrap();
+    store
+        .record_config_result(Some(node_id), Some("obsolete"), false, Some("late result"))
+        .await
+        .unwrap();
+    let recovered = find_node(store.access_routing_json().await.unwrap());
+    assert_eq!(recovered["health_status"], "healthy");
+    assert_eq!(recovered["config_synced"], true);
+    assert!(recovered["config_apply_error"].is_null());
+    assert_eq!(recovered["config_dirty_reason"], "");
 }

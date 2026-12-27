@@ -3,6 +3,9 @@
 //! 以及配置应用结果回报，是心跳与流量上报共用的配置刷新通道。
 
 use std::fs;
+use std::io::Write;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use anyhow::Context;
@@ -112,40 +115,9 @@ pub(super) async fn apply_empty_config(
     runtime_core: RuntimeCore,
     version: &str,
 ) -> anyhow::Result<bool> {
-    // 控制面要求刷新但没有可用线路时，写入空入口配置，避免旧用户继续留在 Xray。
-    // 测试辅助路径固定按 connmark 可用编排;降级编排由 limiter 单测直接覆盖。
-    let result = match apply_empty_runtime_config(settings, runtime_core).await {
-        Ok(()) => match reconcile_limiter(settings, &[], true).await {
-            Ok(()) => {
-                info!(
-                    config_version = version,
-                    core_type = runtime_core.as_str(),
-                    "empty runtime config applied"
-                );
-                ConfigResultRequest {
-                    node_id: settings.node_id.clone(),
-                    config_version: version.to_owned(),
-                    success: true,
-                    message: Some("applied empty access config".to_owned()),
-                }
-            }
-            Err(error) => ConfigResultRequest {
-                node_id: settings.node_id.clone(),
-                config_version: version.to_owned(),
-                success: false,
-                message: Some(error.to_string()),
-            },
-        },
-        Err(error) => ConfigResultRequest {
-            node_id: settings.node_id.clone(),
-            config_version: version.to_owned(),
-            success: false,
-            message: Some(error.to_string()),
-        },
-    };
-    let applied = result.success;
-    client.report_config_result(&result).await?;
-    Ok(applied)
+    // 空配置测试也必须执行正式节点的校验、重载、限速和回执路径。
+    debug_assert_eq!(runtime_core, RuntimeCore::Xray);
+    apply_empty_node_config(client, settings, version, true).await
 }
 
 async fn apply_empty_runtime_config(
@@ -153,34 +125,66 @@ async fn apply_empty_runtime_config(
     runtime_core: RuntimeCore,
 ) -> anyhow::Result<()> {
     let rendered = serde_json::to_string_pretty(&empty_runtime_config(settings, runtime_core))?;
-    apply_rendered_runtime_config(settings, runtime_core, &rendered).await
+    validate_runtime_config(settings, runtime_core, &rendered).await?;
+    install_runtime_config(settings, runtime_core, &rendered).await
 }
 
-async fn apply_rendered_runtime_config(
+pub(super) async fn validate_runtime_config(
     settings: &AgentSettings,
     runtime_core: RuntimeCore,
     rendered: &str,
 ) -> anyhow::Result<()> {
+    let command = runtime_test_command(settings, runtime_core);
+    anyhow::ensure!(
+        !command.trim().is_empty(),
+        "validate rendered runtime config failed: empty validation command"
+    );
     ensure_runtime_directories(settings)?;
     let target = runtime_config_path(settings, runtime_core);
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("create {:?}", parent))?;
-    }
     let candidate = candidate_config_path(target);
-    fs::write(&candidate, rendered).with_context(|| format!("write {:?}", candidate))?;
-    run_config_command(
-        runtime_test_command(settings, runtime_core),
-        &candidate,
-        "validate rendered runtime config",
-    )
-    .await?;
+    // 上次进程中断可能留下候选文件。先解除旧目录项，再独占创建，避免跟随链接改写当前配置。
+    if let Err(error) = fs::remove_file(&candidate) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            return Err(error).with_context(|| format!("remove {:?}", candidate));
+        }
+    }
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options
+        .open(&candidate)
+        .with_context(|| format!("create {:?}", candidate))?;
+    let written = file.write_all(rendered.as_bytes());
+    drop(file);
+    let validation = match written {
+        Ok(()) => run_config_command(command, &candidate, "validate rendered runtime config").await,
+        Err(error) => Err(error).with_context(|| format!("write {:?}", candidate)),
+    };
+    if let Err(error) = &validation {
+        warn!(%error, "runtime configuration rejected before reload");
+    }
+    // 失败的候选文件也不能留在 Xray 配置目录中，尤其是按目录加载 JSON 时。
+    let cleanup = fs::remove_file(&candidate).with_context(|| format!("remove {:?}", candidate));
+    validation?;
+    cleanup
+}
 
-    let previous = fs::read(target).ok();
+async fn install_runtime_config(
+    settings: &AgentSettings,
+    runtime_core: RuntimeCore,
+    rendered: &str,
+) -> anyhow::Result<()> {
+    let target = runtime_config_path(settings, runtime_core);
+    let previous = match fs::read(target) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error).with_context(|| format!("read {:?}", target)),
+    };
     // 历史远端部署曾把宿主机配置作为单文件 bind mount 挂进容器。
     // 对这种路径执行 rename 可能只替换容器内挂载点，宿主机或 xray 容器仍看到旧文件。
-    // 因此 Xray 配置必须在校验候选文件后复制覆盖目标文件内容。
-    fs::copy(&candidate, target).with_context(|| format!("replace {:?}", target))?;
-    fs::remove_file(&candidate).with_context(|| format!("remove {:?}", candidate))?;
+    // 原位写入刚才交给校验器的同一份内容，保留挂载文件的 inode。
+    fs::write(target, rendered).with_context(|| format!("replace {:?}", target))?;
     let persisted = fs::read(target).with_context(|| format!("read {:?}", target))?;
     if persisted != rendered.as_bytes() {
         anyhow::bail!("runtime config write verification failed");
@@ -326,8 +330,9 @@ async fn run_config_command(command: &str, config_path: &Path, action: &str) -> 
     }
 
     anyhow::bail!(
-        "{action} failed: {}",
-        command_failure_summary(&output.stdout, &output.stderr)
+        "{action} failed: {} ({})",
+        command_failure_summary(&output.stdout, &output.stderr),
+        output.status
     );
 }
 
@@ -416,10 +421,11 @@ async fn apply_split_runtime_config(
     connmark_available: bool,
 ) -> anyhow::Result<()> {
     if config.access_lines.is_empty() && config.local_exit_services.is_empty() {
+        apply_empty_runtime_config(settings, runtime_core).await?;
         if runtime_core == RuntimeCore::Xray {
             reconcile_limiter(settings, &[], connmark_available).await?;
         }
-        return apply_empty_runtime_config(settings, runtime_core).await;
+        return Ok(());
     }
     render_and_apply_runtime_config(settings, runtime_core, config, connmark_available).await
 }
@@ -436,10 +442,12 @@ async fn render_and_apply_runtime_config(
     let mut value = compiled?;
     patch_runtime_config(&mut value, settings, runtime_core);
     let rendered = serde_json::to_string_pretty(&value)?;
+    // 校验通过之前不得修改现有用户的整形规则、限速计划或运行配置。
+    validate_runtime_config(settings, runtime_core, &rendered).await?;
     if runtime_core == RuntimeCore::Xray {
         prepare_limiter_for_config(settings, config, connmark_available).await?;
     }
-    apply_rendered_runtime_config(settings, runtime_core, &rendered).await
+    install_runtime_config(settings, runtime_core, &rendered).await
 }
 
 async fn prepare_limiter_for_config(

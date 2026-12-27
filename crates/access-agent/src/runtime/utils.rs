@@ -17,9 +17,8 @@ pub(super) fn unix_now() -> u64 {
 }
 
 pub(super) fn candidate_config_path(target: &Path) -> PathBuf {
-    let file_name = target
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or("config.json");
-    target.with_file_name(format!("{file_name}.pending"))
+    // Xray 26.12.22 即使指定 -format json，仍会检查文件的最后一个扩展名。
+    let mut file_name = target.file_name().unwrap_or_default().to_os_string();
+    file_name.push(".pending.json");
+    target.with_file_name(file_name)
 }

@@ -41,7 +41,7 @@ defineProps<{
             <span>待同步节点数</span>
             <strong>{{ formatKnownNumber(dirtyNodeCount) }}</strong>
           </div>
-          <p>配置变更后，节点运行组件拉取并应用成功前会保持待同步状态。</p>
+          <p>下列节点尚未完成同步。应用失败时会显示最近的失败原因。</p>
         </div>
 
         <el-alert
@@ -54,6 +54,9 @@ defineProps<{
         <el-empty v-else-if="dirtyNodes.length === 0" description="暂无待同步节点" />
         <el-table v-else :data="dirtyNodes" stripe>
           <el-table-column prop="name" label="节点" min-width="150" />
+          <el-table-column label="配置状态" min-width="210">
+            <template #default="{ row }">{{ row.configApplyError || '等待节点应用' }}</template>
+          </el-table-column>
           <el-table-column prop="publicHost" label="访问地址" min-width="180" />
           <el-table-column prop="id" label="节点 ID" min-width="220" />
         </el-table>

@@ -355,48 +355,31 @@ export function poolStatusType(pool: ExitPool) {
 }
 
 export function nodeStatusType(node: RelayNodeView) {
-  if (node.configDirty) {
-    return 'warning';
-  }
+  if (node.configApplyError) return 'danger';
+  if (node.configDirty || node.healthStatus === 'syncing') return 'warning';
   return node.lines.length > 0 ? 'success' : 'info';
 }
 
 export function nodeStatusLabel(node: RelayNodeView) {
-  if (node.configDirty) {
-    return '待同步';
-  }
+  if (node.configApplyError) return '配置失败';
+  if (node.configDirty || node.healthStatus === 'syncing') return '待同步';
   return node.lines.length > 0 ? '已有运行入口' : '未创建运行入口';
 }
 
 export function nodeHealthType(node: RelayNodeView) {
-  if (node.healthStatus === 'healthy' || node.healthStatus === 'syncing') {
-    return 'success';
-  }
-  if (node.healthStatus === 'stale' || node.healthStatus === 'degraded') {
-    return 'warning';
-  }
-  if (node.healthStatus === 'offline' && node.lastHeartbeatAt) {
-    return 'danger';
-  }
+  if (node.healthStatus === 'healthy') return 'success';
+  if (node.healthStatus === 'stale' || node.healthStatus === 'degraded') return 'warning';
+  if (node.healthStatus === 'offline' && node.lastHeartbeatAt) return 'danger';
   return 'info';
 }
 
 export function nodeHealthLabel(node: RelayNodeView) {
-  if (!node.lastHeartbeatAt) {
-    return '未上线';
-  }
-  if (node.healthStatus === 'healthy' || node.healthStatus === 'syncing') {
-    return '节点正常';
-  }
-  if (node.healthStatus === 'stale') {
-    return '心跳延迟';
-  }
-  if (node.healthStatus === 'offline') {
-    return '节点离线';
-  }
-  if (node.healthStatus === 'degraded') {
-    return '节点异常';
-  }
+  if (!node.lastHeartbeatAt) return '未上线';
+  if (node.healthStatus === 'syncing') return '心跳在线';
+  if (node.healthStatus === 'healthy') return '节点正常';
+  if (node.healthStatus === 'stale') return '心跳延迟';
+  if (node.healthStatus === 'offline') return '节点离线';
+  if (node.healthStatus === 'degraded') return node.configApplyError ? '心跳在线' : '节点异常';
   return '状态未知';
 }
 

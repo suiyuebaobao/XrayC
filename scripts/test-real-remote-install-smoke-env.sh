@@ -288,7 +288,7 @@ import sys
 config = json.load(open(sys.argv[1], encoding="utf-8"))
 outbound = config["outbounds"][0]
 stream = outbound["streamSettings"]
-user = outbound["settings"]["vnext"][0]["users"][0]
+user = outbound["settings"]
 assert stream["security"] == "reality"
 assert stream["realitySettings"]["publicKey"] == "reality-public-key-test"
 assert stream["realitySettings"]["serverName"] == "www.example.test"

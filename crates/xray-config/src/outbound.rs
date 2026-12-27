@@ -23,14 +23,8 @@ pub(crate) fn compile_outbound(endpoint: &ExitEndpoint) -> Result<Value, XrayCon
             password,
         } => json!({
             "tag": endpoint.tag,
-            "protocol": "socks",
-            "settings": {
-                "servers": [{
-                    "address": require_field(&endpoint.id, "address", address)?,
-                    "port": require_port(&endpoint.id, *port)?,
-                    "users": outbound_users(&endpoint.id, username, password)?,
-                }]
-            },
+             "protocol": "socks",
+            "settings": proxy_settings(&endpoint.id, address, *port, username, password)?,
         }),
         ExitProtocol::Http {
             address,
@@ -39,14 +33,8 @@ pub(crate) fn compile_outbound(endpoint: &ExitEndpoint) -> Result<Value, XrayCon
             password,
         } => json!({
             "tag": endpoint.tag,
-            "protocol": "http",
-            "settings": {
-                "servers": [{
-                    "address": require_field(&endpoint.id, "address", address)?,
-                    "port": require_port(&endpoint.id, *port)?,
-                    "users": outbound_users(&endpoint.id, username, password)?,
-                }]
-            },
+             "protocol": "http",
+            "settings": proxy_settings(&endpoint.id, address, *port, username, password)?,
         }),
         ExitProtocol::Vless {
             address,
@@ -70,24 +58,21 @@ pub(crate) fn compile_outbound(endpoint: &ExitEndpoint) -> Result<Value, XrayCon
                 network.as_deref(),
                 udp_packet_encoding.as_deref(),
             )?;
-            let mut user = json!({
+            // 两个核心版本都接受扁平 settings。26.12.22 已拒绝旧 vnext / servers 数组。
+            let mut settings = json!({
+                "address": require_field(&endpoint.id, "address", address)?,
+                "port": require_port(&endpoint.id, *port)?,
                 "id": require_field(&endpoint.id, "uuid", uuid)?,
                 "encryption": "none",
             });
             if let Some(flow) = non_empty_option(flow.as_deref()) {
-                user["flow"] = json!(flow);
+                settings["flow"] = json!(flow);
             }
 
             let mut outbound = json!({
                 "tag": endpoint.tag,
                 "protocol": "vless",
-                "settings": {
-                    "vnext": [{
-                        "address": require_field(&endpoint.id, "address", address)?,
-                        "port": require_port(&endpoint.id, *port)?,
-                        "users": [user]
-                    }]
-                },
+                "settings": settings,
                 "streamSettings": stream_settings(
                     &endpoint.id,
                     VlessStreamOptions {
@@ -130,11 +115,9 @@ pub(crate) fn compile_outbound(endpoint: &ExitEndpoint) -> Result<Value, XrayCon
                 "tag": endpoint.tag,
                 "protocol": "trojan",
                 "settings": {
-                    "servers": [{
-                        "address": require_field(&endpoint.id, "address", address)?,
-                        "port": require_port(&endpoint.id, *port)?,
-                        "password": require_field(&endpoint.id, "password", password)?,
-                    }]
+                    "address": require_field(&endpoint.id, "address", address)?,
+                    "port": require_port(&endpoint.id, *port)?,
+                    "password": require_field(&endpoint.id, "password", password)?,
                 },
                 "streamSettings": trojan_stream_settings(
                     &endpoint.id,
@@ -237,17 +220,27 @@ fn validate_vless_reality_transport(
     Ok(())
 }
 
-fn outbound_users(
+fn proxy_settings(
     endpoint_id: &str,
+    address: &str,
+    port: u16,
     username: &Option<String>,
     password: &Option<String>,
 ) -> Result<Value, XrayConfigError> {
+    let mut settings = json!({
+        "address": require_field(endpoint_id, "address", address)?,
+        "port": require_port(endpoint_id, port)?,
+    });
     match (
         non_empty_option(username.as_deref()),
         non_empty_option(password.as_deref()),
     ) {
-        (Some(user), Some(pass)) => Ok(json!([{ "user": user, "pass": pass }])),
-        (None, None) => Ok(json!([])),
+        (Some(user), Some(pass)) => {
+            settings["user"] = json!(user);
+            settings["pass"] = json!(pass);
+            Ok(settings)
+        }
+        (None, None) => Ok(settings),
         (None, Some(_)) => Err(XrayConfigError::MissingExitField(
             endpoint_id.to_owned(),
             "username",

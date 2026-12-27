@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-27（未发布）
+
+- 接入 Agent 使用 `.pending.json` 验证候选配置，兼容 Xray-core 26.5.9 和 26.12.22 的扁平出口配置。验证失败保留已应用文件、缓存和限速计划，升级时按需重新编译旧格式。
+- 节点与线路页面区分待同步和应用失败。已完成[双版本隔离验证](文档/测试/2026-12-27-Xray核心配置兼容性验证.md)，未部署生产环境。
+
 ## 2026-07-01
 
 - feat: add database backup management (admin panel + `site_settings.backup_config`) covering full `pg_dump`, off-site `rsync` sync, WAL/PITR (plain archive + `pg_basebackup`) and email delivery; each capability is independently toggleable and composable with custom interval + cron schedules. Full backup can `--exclude-table-data` for 7 observability tables while always keeping billing tables. New admin endpoints `GET/PUT /api/admin/backup/config`, `POST /api/admin/backup/test-and-provision`, `POST /api/admin/backup/run-now?mode=`, `GET /api/admin/backup/state` (all admin-JWT, sanitized responses). Off-site SSH password and email attachment passphrase are stored plaintext in `site_settings` (field-level encryption retired) with write-preserve, `_set` masking and never logged; enabling WAL requires a one-time postgres restart via a controlled, rollback-safe rollout and never blocks the local full backup or postgres.

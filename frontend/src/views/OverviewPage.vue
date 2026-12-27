@@ -34,6 +34,7 @@ async function load() {
 }
 function nodeState(node: AccessNodeSummary) {
   if (node.status === "offline" || node.healthStatus === "offline") return { label: "离线", type: "danger" as const };
+  if (node.configApplyError) return { label: "配置失败", type: "danger" as const };
   if (node.configDirty || !node.configSynced) return { label: "待同步", type: "warning" as const };
   return { label: "已同步", type: "success" as const };
 }

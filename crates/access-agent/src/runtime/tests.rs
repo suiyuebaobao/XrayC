@@ -6,6 +6,7 @@ mod config;
 mod config_failure_summary;
 mod config_limiter;
 mod config_split;
+mod config_validation;
 mod core_control;
 mod kernel;
 mod limiter;

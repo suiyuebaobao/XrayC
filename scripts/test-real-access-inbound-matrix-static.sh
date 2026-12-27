@@ -47,8 +47,8 @@ import sys
 with open(sys.argv[1], encoding="utf-8") as fh:
     config = json.load(fh)
 outbound = config["outbounds"][0]
-assert outbound["settings"]["vnext"][0]["address"] == "direct.example.test"
-assert outbound["settings"]["vnext"][0]["port"] == 34200
+assert outbound["settings"]["address"] == "direct.example.test"
+assert outbound["settings"]["port"] == 34200
 PY
 
 cat >"$subscription" <<'YAML'
@@ -80,7 +80,7 @@ import sys
 with open(sys.argv[1], encoding="utf-8") as fh:
     config = json.load(fh)
 outbound = config["outbounds"][0]
-assert outbound["settings"]["vnext"][0]["address"] == "direct.example.test"
+assert outbound["settings"]["address"] == "direct.example.test"
 PY
 
 cat >"$subscription" <<'YAML'

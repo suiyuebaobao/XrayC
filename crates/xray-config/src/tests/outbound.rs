@@ -42,8 +42,8 @@ fn test_compile_socks_outbound_with_auth() {
 
     assert_eq!(outbound["protocol"], "socks");
     assert_eq!(
-        outbound["settings"]["servers"][0]["users"][0]["user"],
-        "agent"
+        outbound["settings"],
+        json!({"address":"127.0.0.1","port":1080,"user":"agent","pass":"secret"})
     );
 }
 
@@ -64,8 +64,10 @@ fn test_compile_socks_outbound_without_auth() {
     let outbound = compile_outbound(&endpoint).expect("outbound compiles");
 
     assert_eq!(outbound["protocol"], "socks");
-    assert_eq!(outbound["settings"]["servers"][0]["address"], "127.0.0.1");
-    assert_eq!(outbound["settings"]["servers"][0]["users"], json!([]));
+    assert_eq!(
+        outbound["settings"],
+        json!({"address":"127.0.0.1","port":1080})
+    );
 }
 
 #[test]
@@ -85,8 +87,10 @@ fn test_compile_http_outbound_without_auth() {
     let outbound = compile_outbound(&endpoint).expect("outbound compiles");
 
     assert_eq!(outbound["protocol"], "http");
-    assert_eq!(outbound["settings"]["servers"][0]["address"], "127.0.0.1");
-    assert_eq!(outbound["settings"]["servers"][0]["users"], json!([]));
+    assert_eq!(
+        outbound["settings"],
+        json!({"address":"127.0.0.1","port":8080})
+    );
 }
 
 #[test]
@@ -106,11 +110,9 @@ fn test_compile_http_outbound_with_auth() {
     let outbound = compile_outbound(&endpoint).expect("outbound compiles");
 
     assert_eq!(outbound["protocol"], "http");
-    assert_eq!(outbound["settings"]["servers"][0]["address"], "127.0.0.1");
-    assert_eq!(outbound["settings"]["servers"][0]["port"], 8080);
     assert_eq!(
-        outbound["settings"]["servers"][0]["users"][0],
-        json!({"user": "agent", "pass": "secret"})
+        outbound["settings"],
+        json!({"address":"127.0.0.1","port":8080,"user":"agent","pass":"secret"})
     );
 }
 
@@ -264,9 +266,13 @@ fn test_compile_vless_tls_outbound() {
     };
 
     let outbound = compile_outbound(&endpoint).expect("outbound compiles");
-    let user = outbound["settings"]["vnext"][0]["users"][0]
-        .as_object()
-        .expect("vless user is an object");
+    assert_eq!(
+        outbound["settings"],
+        json!({
+            "address": "203.0.113.21", "port": 443,
+            "id": "5dd7c58d-2ae0-478e-bba9-80354e17e107", "encryption": "none"
+        })
+    );
 
     assert_eq!(outbound["protocol"], "vless");
     assert_eq!(outbound["streamSettings"]["security"], "tls");
@@ -278,7 +284,6 @@ fn test_compile_vless_tls_outbound() {
         outbound["streamSettings"]["tlsSettings"]["fingerprint"],
         "chrome"
     );
-    assert!(!user.contains_key("flow"));
 }
 
 #[test]
@@ -340,10 +345,7 @@ fn test_compile_vless_reality_outbound() {
     let outbound = compile_outbound(&endpoint).expect("outbound compiles");
 
     assert_eq!(outbound["protocol"], "vless");
-    assert_eq!(
-        outbound["settings"]["vnext"][0]["users"][0]["flow"],
-        "xtls-rprx-vision"
-    );
+    assert_eq!(outbound["settings"]["flow"], "xtls-rprx-vision");
     assert_eq!(outbound["streamSettings"]["security"], "reality");
     assert_eq!(
         outbound["streamSettings"]["realitySettings"]["publicKey"],
@@ -441,100 +443,5 @@ fn test_compile_vless_reality_outbound_requires_reality_fields() {
         compile_outbound(&missing_public_key),
         "exit-vless-missing-reality",
         "public_key",
-    );
-}
-
-#[test]
-fn test_compile_trojan_outbound() {
-    let endpoint = ExitEndpoint {
-        id: "exit-trojan".to_owned(),
-        tag: "exit-trojan".to_owned(),
-        sockopt_mark: None,
-        protocol: ExitProtocol::Trojan {
-            address: "203.0.113.30".to_owned(),
-            port: 443,
-            password: "trojan-secret".to_owned(),
-            security: None,
-            server_name: Some("trojan.example.invalid".to_owned()),
-        },
-    };
-
-    let outbound = compile_outbound(&endpoint).expect("outbound compiles");
-
-    assert_eq!(outbound["protocol"], "trojan");
-    assert_eq!(
-        outbound["settings"]["servers"][0]["address"],
-        "203.0.113.30"
-    );
-    assert_eq!(
-        outbound["settings"]["servers"][0]["password"],
-        "trojan-secret"
-    );
-    assert_eq!(outbound["streamSettings"]["security"], "tls");
-    assert_eq!(
-        outbound["streamSettings"]["tlsSettings"]["serverName"],
-        "trojan.example.invalid"
-    );
-}
-
-#[test]
-fn test_compile_trojan_none_outbound_is_rejected() {
-    let endpoint = ExitEndpoint {
-        id: "exit-trojan-none".to_owned(),
-        tag: "exit-trojan-none".to_owned(),
-        sockopt_mark: None,
-        protocol: ExitProtocol::Trojan {
-            address: "203.0.113.30".to_owned(),
-            port: 443,
-            password: "trojan-secret".to_owned(),
-            security: Some("none".to_owned()),
-            server_name: None,
-        },
-    };
-
-    assert!(compile_outbound(&endpoint).is_err());
-}
-
-#[test]
-fn test_compile_trojan_tls_outbound_requires_server_name() {
-    let endpoint = ExitEndpoint {
-        id: "exit-trojan-missing-sni".to_owned(),
-        tag: "exit-trojan-missing-sni".to_owned(),
-        sockopt_mark: None,
-        protocol: ExitProtocol::Trojan {
-            address: "203.0.113.30".to_owned(),
-            port: 443,
-            password: "trojan-secret".to_owned(),
-            security: Some("tls".to_owned()),
-            server_name: None,
-        },
-    };
-
-    assert_missing_exit_field(
-        compile_outbound(&endpoint),
-        "exit-trojan-missing-sni",
-        "server_name",
-    );
-}
-
-#[test]
-fn test_compile_trojan_outbound_requires_password() {
-    let endpoint = ExitEndpoint {
-        id: "exit-trojan-missing-password".to_owned(),
-        tag: "exit-trojan-missing-password".to_owned(),
-        sockopt_mark: None,
-        protocol: ExitProtocol::Trojan {
-            address: "203.0.113.30".to_owned(),
-            port: 443,
-            password: " ".to_owned(),
-            security: None,
-            server_name: Some("trojan.example.invalid".to_owned()),
-        },
-    };
-
-    assert_missing_exit_field(
-        compile_outbound(&endpoint),
-        "exit-trojan-missing-password",
-        "password",
     );
 }

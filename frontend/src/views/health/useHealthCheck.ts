@@ -172,6 +172,7 @@ function inferNodeHealth(node: AccessNodeSummary): HealthStatus {
   if (age !== null && age > 90) {
     return 'stale';
   }
+  if (node.configApplyError) return 'degraded';
   return node.configDirty || !node.configSynced ? 'syncing' : 'healthy';
 }
 
@@ -184,7 +185,7 @@ function inferLineHealth(line: AccessLine, node?: AccessNodeSummary): HealthStat
   if (nodeStatus === 'offline' || probeStatus === 'unhealthy' || probeStatus === 'timeout' || probeStatus === 'error') {
     return 'offline';
   }
-  if (nodeStatus === 'syncing' || nodeStatus === 'stale') {
+  if (nodeStatus === 'syncing' || nodeStatus === 'stale' || nodeStatus === 'degraded') {
     return 'degraded';
   }
   if (line.metricStatus === 'stale' || line.metricStatus === 'no_data') {
@@ -201,7 +202,7 @@ function nodeHealthReason(node: AccessNodeSummary) {
   if (status === 'stale') {
     return '心跳超过 90 秒未刷新';
   }
-  return status === 'syncing' ? node.configDirtyReason || '配置等待应用' : '心跳和配置同步正常';
+  return node.configApplyError || (status === 'syncing' ? '配置等待应用' : '心跳和配置同步正常');
 }
 
 function lineHealthReason(line: AccessLine, node: AccessNodeSummary | undefined, status: HealthStatus) {
@@ -218,6 +219,7 @@ function lineHealthReason(line: AccessLine, node: AccessNodeSummary | undefined,
     return '运行指标已过期';
   }
   if (status === 'degraded') {
+    if (node?.configApplyError) return node.configApplyError;
     return node?.configDirty ? '节点配置同步中' : '缺少最新指标或探针';
   }
   return '线路、节点和探针正常';

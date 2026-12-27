@@ -256,11 +256,9 @@ config = {
         "tag": "proxy",
         "protocol": "vless",
         "settings": {
-            "vnext": [{
-                "address": os.environ["CLIENT_SERVER"],
-                "port": int(os.environ["CLIENT_PORT"]),
-                "users": [user],
-            }]
+            "address": os.environ["CLIENT_SERVER"],
+            "port": int(os.environ["CLIENT_PORT"]),
+            **user,
         },
         "streamSettings": stream_settings,
     }],

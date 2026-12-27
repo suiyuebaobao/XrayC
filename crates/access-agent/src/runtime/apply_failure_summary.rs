@@ -48,7 +48,8 @@ pub(super) fn command_failure_summary(stdout: &[u8], stderr: &[u8]) -> String {
 /// 判断一行是否像“错误/诊断”行：命中任一 Xray/系统常见错误标志即保留。
 /// 仅保留错误类型行而非整段输出，是“可诊断”与“不泄露/不冗长”之间的折中。
 fn line_looks_like_error(line: &str) -> bool {
-    const MARKERS: [&str; 12] = [
+    const MARKERS: [&str; 13] = [
+        "unsupported config file extension",
         "error",
         "failed",
         "fail to",

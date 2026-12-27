@@ -216,8 +216,8 @@ with open(sys.argv[1], "r", encoding="utf-8") as fh:
     config = json.load(fh)
 outbound = config.get("outbounds", [{}])[0]
 settings = outbound.get("settings", {})
-host = ""
-port = 0
+host = str(settings.get("address") or "")
+port = int(settings.get("port") or 0)
 vnext = settings.get("vnext")
 servers = settings.get("servers")
 if isinstance(vnext, list) and vnext:

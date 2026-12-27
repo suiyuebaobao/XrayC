@@ -178,7 +178,7 @@ function editEntry(id: string) {
         ><el-option v-for="node in nodes" :key="node.id" :label="node.name" :value="node.id"
       /></el-select>
       <el-select v-model="statusFilter" placeholder="全部状态" clearable aria-label="筛选状态" @change="page = 1"
-        ><el-option v-for="s in ['已同步', '待同步', '已停用', '节点离线', '关联缺失']" :key="s" :label="s" :value="s"
+        ><el-option v-for="s in ['已同步', '待同步', '配置失败', '已停用', '节点离线', '关联缺失']" :key="s" :label="s" :value="s"
       /></el-select>
       <div class="lines-view-toggle" role="group" aria-label="线路视图">
         <button :class="{ active: view === 'table' }" :aria-pressed="view === 'table'" aria-label="表格视图" @click="view = 'table'">
@@ -308,6 +308,7 @@ function editEntry(id: string) {
         </div>
         <el-tag :type="selected.config.type">{{ selected.config.label }}</el-tag>
       </div>
+      <el-alert v-if="selected.node?.configApplyError" type="error" :closable="false" show-icon :title="selected.node.configApplyError" />
       <div class="line-drawer-route">
         <div>
           <small>客户端公布入口</small><strong>{{ selected.entryAddress }}</strong>

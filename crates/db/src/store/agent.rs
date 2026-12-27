@@ -1,4 +1,4 @@
-//! Agent 心跳、配置回执和令牌校验。
+//! Agent 心跳、任务和令牌校验。配置回执由 heartbeat_config 处理。
 //! 本文件由数据库拆分任务生成，保持原有 SQL 与流程。
 //! 模块只承载 PgStore 的一个业务切面或共享内部模型。
 //! 公开调用入口仍由 crate root 的 PgStore 与类型导出承担。
@@ -338,82 +338,6 @@ impl PgStore {
                 task
             })
             .collect())
-    }
-
-    pub async fn record_config_result(
-        &self,
-        reported_node_id: Option<Uuid>,
-        config_version: Option<&str>,
-        success: bool,
-        message: Option<&str>,
-    ) -> Result<(), DbError> {
-        let Some(node_id) = reported_node_id else {
-            return Ok(());
-        };
-
-        if success {
-            sqlx::query(
-                r#"
-                UPDATE access_nodes
-                SET applied_config_hash = COALESCE($2, applied_config_hash),
-                    config_dirty = CASE
-                        WHEN $2 IS NOT NULL
-                         AND desired_config_hash IS NOT NULL
-                         AND desired_config_hash = $2
-                         AND (
-                            config_dirty_at IS NULL
-                            OR last_heartbeat_at IS NULL
-                            OR last_heartbeat_at >= config_dirty_at
-                         )
-                        THEN FALSE ELSE config_dirty END,
-                    config_dirty_at = CASE
-                        WHEN $2 IS NOT NULL
-                         AND desired_config_hash IS NOT NULL
-                         AND desired_config_hash = $2
-                         AND (
-                            config_dirty_at IS NULL
-                            OR last_heartbeat_at IS NULL
-                            OR last_heartbeat_at >= config_dirty_at
-                         )
-                        THEN NULL ELSE config_dirty_at END,
-                    config_dirty_reason = CASE
-                        WHEN $2 IS NOT NULL
-                         AND desired_config_hash IS NOT NULL
-                         AND desired_config_hash = $2
-                         AND (
-                            config_dirty_at IS NULL
-                            OR last_heartbeat_at IS NULL
-                            OR last_heartbeat_at >= config_dirty_at
-                         )
-                        THEN '' ELSE config_dirty_reason END
-                WHERE id = $1
-                "#,
-            )
-            .bind(node_id)
-            .bind(config_version)
-            .execute(&self.pool)
-            .await?;
-        } else {
-            let reason = message
-                .map(|value| value.chars().take(500).collect::<String>())
-                .unwrap_or_else(|| "config_apply_failed".to_string());
-            sqlx::query(
-                r#"
-                UPDATE access_nodes
-                SET config_dirty = TRUE,
-                    config_dirty_at = now(),
-                    desired_config_hash = NULL,
-                    config_dirty_reason = $2
-                WHERE id = $1
-                "#,
-            )
-            .bind(node_id)
-            .bind(reason)
-            .execute(&self.pool)
-            .await?;
-        }
-
-        Ok(())
     }
 
     pub async fn verify_agent_token(

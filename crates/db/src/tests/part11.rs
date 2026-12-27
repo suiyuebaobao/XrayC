@@ -118,10 +118,9 @@
             exit_endpoint_tag(http_id)
         );
         assert_eq!(rendered["outbounds"][0]["protocol"], "http");
-        assert_eq!(
-            rendered["outbounds"][0]["settings"]["servers"][0]["users"][0],
-            json!({"user": "http-user", "pass": "http-secret"})
-        );
+        assert_eq!(rendered["outbounds"][0]["settings"]["user"], "http-user");
+        assert_eq!(rendered["outbounds"][0]["settings"]["pass"], "http-secret");
+        assert!(rendered["outbounds"][0]["settings"].get("servers").is_none());
     }
 
     #[test]

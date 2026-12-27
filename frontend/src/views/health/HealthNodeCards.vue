@@ -37,7 +37,7 @@ defineProps<{ nodes: NodeCard[] }>();
           </div>
           <div>
             <dt>配置</dt>
-            <dd>{{ item.node.configSynced ? '已同步' : '待同步' }}</dd>
+            <dd>{{ item.node.configApplyError ? '配置失败' : item.node.configSynced ? '已同步' : '待同步' }}</dd>
           </div>
           <div>
             <dt>Agent</dt>

@@ -35,7 +35,7 @@ use crate::client::{
 use crate::config::AgentSettings;
 
 use apply::apply_control_plane_config;
-use cache::load_active_config_cache;
+use cache::{load_active_config_cache, startup_config_version};
 use core_control::execute_runtime_core_task;
 use kernel::{detect_kernel_capability, should_attempt_kernel_install, KernelCapability};
 use metrics::MetricsState;
@@ -84,9 +84,7 @@ pub async fn run_agent(settings: AgentSettings) -> anyhow::Result<()> {
             None
         }
     };
-    let mut applied_config_version = cached_config
-        .as_ref()
-        .and_then(|cache| cache.config_version.clone());
+    let mut applied_config_version = startup_config_version(&settings, cached_config.as_ref()).await;
     let mut active_config = cached_config.and_then(|cache| cache.config);
     let mut metrics_state = MetricsState::default();
     // 监控中心宿主指标采集状态(阶段B):loop 外声明,跨心跳保留上次 CPU 采样以算占用率。

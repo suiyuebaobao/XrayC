@@ -2606,6 +2606,20 @@ components:
           type: string
         config_dirty:
           type: boolean
+        config_synced:
+          type: boolean
+          description: True when the desired and applied versions match and no change remains pending.
+        config_apply_error:
+          type: string
+          nullable: true
+          description: Safe admin message for a failed configuration receipt. Null for normal pending changes and after successful application.
+        health_status:
+          type: string
+          enum: [healthy, syncing, degraded, stale, offline]
+          description: A recent heartbeat with a failed configuration receipt is degraded. Stale or missing heartbeats take precedence.
+        health_reason:
+          type: string
+          description: Human-readable explanation of the current health status.
         desired_config_hash:
           type: string
           nullable: true

@@ -52,13 +52,9 @@ def vless_outbound() -> dict:
         "tag": "proxy",
         "protocol": "vless",
         "settings": {
-            "vnext": [
-                {
-                    "address": env_text("CLIENT_SERVER"),
-                    "port": env_int("CLIENT_PORT"),
-                    "users": [user],
-                }
-            ]
+            "address": env_text("CLIENT_SERVER"),
+            "port": env_int("CLIENT_PORT"),
+            **user,
         },
         "streamSettings": stream_settings,
         "mux": {

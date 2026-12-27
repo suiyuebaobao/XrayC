@@ -390,3 +390,92 @@ fn test_compile_hysteria2_outbound_requires_password() {
         "password",
     );
 }
+
+#[test]
+fn test_compile_trojan_outbound() {
+    let endpoint = ExitEndpoint {
+        id: "exit-trojan".to_owned(),
+        tag: "exit-trojan".to_owned(),
+        sockopt_mark: None,
+        protocol: ExitProtocol::Trojan {
+            address: "203.0.113.30".to_owned(),
+            port: 443,
+            password: "trojan-secret".to_owned(),
+            security: None,
+            server_name: Some("trojan.example.invalid".to_owned()),
+        },
+    };
+
+    let outbound = compile_outbound(&endpoint).expect("outbound compiles");
+
+    assert_eq!(outbound["protocol"], "trojan");
+    assert_eq!(outbound["settings"]["address"], "203.0.113.30");
+    assert_eq!(outbound["settings"]["password"], "trojan-secret");
+    assert_eq!(outbound["streamSettings"]["security"], "tls");
+    assert_eq!(
+        outbound["streamSettings"]["tlsSettings"]["serverName"],
+        "trojan.example.invalid"
+    );
+}
+
+#[test]
+fn test_compile_trojan_none_outbound_is_rejected() {
+    let endpoint = ExitEndpoint {
+        id: "exit-trojan-none".to_owned(),
+        tag: "exit-trojan-none".to_owned(),
+        sockopt_mark: None,
+        protocol: ExitProtocol::Trojan {
+            address: "203.0.113.30".to_owned(),
+            port: 443,
+            password: "trojan-secret".to_owned(),
+            security: Some("none".to_owned()),
+            server_name: None,
+        },
+    };
+
+    assert!(compile_outbound(&endpoint).is_err());
+}
+
+#[test]
+fn test_compile_trojan_tls_outbound_requires_server_name() {
+    let endpoint = ExitEndpoint {
+        id: "exit-trojan-missing-sni".to_owned(),
+        tag: "exit-trojan-missing-sni".to_owned(),
+        sockopt_mark: None,
+        protocol: ExitProtocol::Trojan {
+            address: "203.0.113.30".to_owned(),
+            port: 443,
+            password: "trojan-secret".to_owned(),
+            security: Some("tls".to_owned()),
+            server_name: None,
+        },
+    };
+
+    assert_missing_exit_field(
+        compile_outbound(&endpoint),
+        "exit-trojan-missing-sni",
+        "server_name",
+    );
+}
+
+#[test]
+fn test_compile_trojan_outbound_requires_password() {
+    let endpoint = ExitEndpoint {
+        id: "exit-trojan-missing-password".to_owned(),
+        tag: "exit-trojan-missing-password".to_owned(),
+        sockopt_mark: None,
+        protocol: ExitProtocol::Trojan {
+            address: "203.0.113.30".to_owned(),
+            port: 443,
+            password: " ".to_owned(),
+            security: None,
+            server_name: Some("trojan.example.invalid".to_owned()),
+        },
+    };
+
+    assert_missing_exit_field(
+        compile_outbound(&endpoint),
+        "exit-trojan-missing-password",
+        "password",
+    );
+}

@@ -9,7 +9,7 @@
 //! 本模块不得引入 SQL、PgStore 或事务流程。
 //! 文件行数需保持低于 500 行，便于后续继续拆分。
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -18,26 +18,8 @@ use xrayc_core::StoreData;
 use crate::helpers::bytes_to_gb;
 use crate::xray_protocol::xray_exit_protocol_for_endpoint;
 
-fn access_node_health_status(
-    last_heartbeat_at: Option<DateTime<Utc>>,
-    config_dirty: bool,
-    config_synced: bool,
-) -> (&'static str, &'static str) {
-    let Some(last_heartbeat_at) = last_heartbeat_at else {
-        return ("offline", "节点尚未上报心跳");
-    };
-    let heartbeat_age = Utc::now().signed_duration_since(last_heartbeat_at);
-    if heartbeat_age > Duration::minutes(5) {
-        return ("offline", "心跳超过 5 分钟未刷新");
-    }
-    if heartbeat_age > Duration::seconds(90) {
-        return ("stale", "心跳已超过 90 秒");
-    }
-    if config_dirty || !config_synced {
-        return ("syncing", "配置等待节点应用");
-    }
-    ("healthy", "心跳和配置同步正常")
-}
+mod node_health;
+use node_health::{access_node_health_status, config_apply_error};
 
 fn access_line_protocol_label(line: &xrayc_core::AccessLine) -> String {
     let base = format!("{}+{}", line.protocol, line.transport);
@@ -124,8 +106,9 @@ pub fn access_routing_json(data: &StoreData) -> serde_json::Value {
             let config_synced = !node.config_dirty
                 && node.desired_config_hash.is_some()
                 && node.desired_config_hash == node.applied_config_hash;
+            let config_error = config_apply_error(node.config_dirty, &node.config_dirty_reason);
             let (health_status, health_reason) =
-                access_node_health_status(node.last_heartbeat_at, node.config_dirty, config_synced);
+                access_node_health_status(node.last_heartbeat_at, config_error, config_synced);
             json!({
                 "id": node.id,
                 "name": node.name,
@@ -138,6 +121,7 @@ pub fn access_routing_json(data: &StoreData) -> serde_json::Value {
                 "config_dirty": node.config_dirty,
                 "config_dirty_at": node.config_dirty_at,
                 "config_dirty_reason": node.config_dirty_reason,
+                "config_apply_error": config_error,
                 "desired_config_hash": node.desired_config_hash,
                 "applied_config_hash": node.applied_config_hash,
                 "config_synced": config_synced,
