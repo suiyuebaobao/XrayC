@@ -10,6 +10,12 @@ pub(super) fn config_apply_error(dirty: bool, reason: &str) -> Option<&'static s
     // 兼容旧控制面保存的原始错误，以及新控制面标记的任意 Agent 失败。
     let failure = reason.strip_prefix("config_apply_failed: ");
     let detail = failure.unwrap_or(reason);
+    if detail.starts_with("xray config inconsistent") {
+        return Some("节点配置不一致，恢复未完成。请立即检查磁盘、缓存、限速规则和核心运行状态。");
+    }
+    if detail.starts_with("xray config commit failed") {
+        return Some("Xray 配置写入或核验失败，新配置未提交。请检查磁盘空间与文件系统。");
+    }
     if detail.starts_with("validate rendered runtime config") {
         return Some(if detail.contains("unsupported config file extension") {
             "Xray 配置验证失败，核心不支持候选文件的扩展名。请更新接入 Agent。"
@@ -96,6 +102,8 @@ mod tests {
             ("validate rendered runtime config failed: invalid configuration", "验证失败"),
             ("reload runtime after config update failed", "已执行回滚"),
             ("xray config reload failed and reload after rollback also failed", "未全部成功"),
+            ("xray config inconsistent: rollback failed", "恢复未完成"),
+            ("xray config commit failed: sync active Xray file", "新配置未提交"),
             ("unrecognized diagnostic", "应用失败"),
         ] {
             let reason = format!("config_apply_failed: {detail} /example/path");

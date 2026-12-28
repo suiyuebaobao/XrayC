@@ -1,0 +1,26 @@
+{
+  "app": {
+    "amd64": "sha256:89752e4ca018819124905ecbc6990f385c0e2aab3b7cf7ccb104d7ad3fc5ab5b",
+    "arm64": "sha256:898b9f95fe67a02cfcc6bf94ad4876c4294e434edc9052e858cb430c2af40ec5",
+    "repository": "docker.io/library/debian",
+    "version": "bookworm-slim"
+  },
+  "pg_client": {
+    "amd64": "sha256:da65aeb3d0418e47f1939a325595e6d33d2679bba09a8b52dbca501ce9f705f6",
+    "arm64": "sha256:5ed4c76b6cf3d3e56b8f2472a25d1313f73cf4465ec22ddb0cc1033264cadacd",
+    "repository": "docker.io/library/postgres",
+    "version": "16.16-bookworm"
+  },
+  "postgres": {
+    "amd64": "sha256:a21b89cba8b1d2fde2c32d6bf5b50d540ab370ac05e93dfc63ad36a8893341ae",
+    "arm64": "sha256:0c39272ad29a6727398a3544a91ccdcc54752fd9224c56c9554638a8c02b8fac",
+    "repository": "docker.io/library/postgres",
+    "version": "16.16-alpine"
+  },
+  "web": {
+    "amd64": "sha256:fc9cbc100585871d18d4e451cca7021785c90a7006087427ae5ceb3e4efe6424",
+    "arm64": "sha256:9ee998103a2bc0d4392bbe9738b4069da1562d6920b3cd8088cfd098a8270120",
+    "repository": "docker.io/library/caddy",
+    "version": "2.11.9-alpine"
+  }
+}

@@ -1,0 +1,119 @@
+# C-SSH 单实例面板。仅发布环回 Web，私有文件由 panelctl 在实例目录生成。
+# 凭据不经 Compose 插值、命令行或容器 Config.Env，也不挂宿主根目录和 Docker socket。
+x-panel: &panel
+  restart: unless-stopped
+  pull_policy: never
+  labels:
+    io.xrayc.panel.instance: "${XRC_INSTANCE:?}"
+    io.xrayc.panel.owner: "${XRC_OWNER:?}"
+x-health: &health
+  interval: 3s
+  timeout: 3s
+  retries: 25
+
+services:
+  postgres:
+    <<: *panel
+    image: "${XRC_POSTGRES:?}"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: xrayc
+      POSTGRES_PASSWORD_FILE: /run/pg-admin
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+    volumes:
+      - "${XRC_DATA:?}/postgres:/var/lib/postgresql/data"
+      - "${XRC_DATA:?}/secrets/pg-admin:/run/pg-admin:ro"
+      - "${XRC_DATA:?}/secrets/app-db:/run/app-db:ro"
+    healthcheck:
+      <<: *health
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "xrayc"]
+    stop_grace_period: 90s
+
+  api:
+    <<: *panel
+    # 让 Docker 的 init 转发终止信号，避免 Rust 服务作为容器 PID 1 时等到超时被强杀。
+    init: true
+    image: "${XRC_APP:?}"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        umask 077
+        export DATABASE_URL="postgres://xrayc:$$(cat /run/app-db)@postgres:5432/xrayc"
+        export JWT_SECRET="$$(cat /run/api-jwt)"
+        if test -s /run/bootstrap/password; then
+          export XRAYC_BOOTSTRAP_ADMIN_PASSWORD="$$(cat /run/bootstrap/password)"
+        fi
+        exec xrayc-api
+    environment:
+      API_BIND: "0.0.0.0:3000"
+      XRAYC_ENV: production
+      MIGRATIONS_DIR: /app/migrations
+      JWT_EXPIRES_IN: "15m"
+      JWT_REFRESH_EXPIRES_IN: "7d"
+      XRAYC_REFRESH_COOKIE_SECURE: "true"
+      XRAYC_PUBLIC_BASE_URL: "${XRC_PUBLIC_URL:?}"
+      SEED_DEMO_DATA: "false"
+      XRAYC_PAYMENT_ENABLED: "false"
+      XRAYC_BACKUP_SSH_KEY_DIR: /var/lib/xrayc/backup_ssh
+    volumes:
+      - "${XRC_DATA:?}/secrets/app-db:/run/app-db:ro"
+      - "${XRC_DATA:?}/secrets/api-jwt:/run/api-jwt:ro"
+      - "${XRC_BOOT:?}:/run/bootstrap:ro"
+      - "${XRC_DATA:?}/backup-ssh:/var/lib/xrayc/backup_ssh"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      <<: *health
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:3000/health"]
+
+  worker:
+    <<: *panel
+    init: true
+    image: "${XRC_APP:?}"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        umask 077
+        export DATABASE_URL="postgres://xrayc:$$(cat /run/app-db)@postgres:5432/xrayc"
+        exec xrayc-worker
+    environment:
+      XRAYC_ENV: production
+      MIGRATIONS_DIR: /app/migrations
+      WORKER_TICK_SECONDS: "60"
+      DATABASE_BACKUP_DIR: /backups
+      XRAYC_BACKUP_SSH_KEY_DIR: /var/lib/xrayc/backup_ssh
+    volumes:
+      - "${XRC_DATA:?}/secrets/app-db:/run/app-db:ro"
+      - "${XRC_DATA:?}/backup-ssh:/var/lib/xrayc/backup_ssh"
+      - "${XRC_BACKUPS:?}:/backups"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      <<: *health
+      test: ["CMD-SHELL", "grep -qsx xrayc-worker /proc/[0-9]*/comm"]
+
+  web:
+    <<: *panel
+    image: "${XRC_WEB:?}"
+    environment:
+      CADDY_SITE_ADDRESS: ":8080"
+      XRAYC_API_UPSTREAM: "api:3000"
+    ports:
+      - "127.0.0.1:${XRC_PORT:?}:8080"
+    volumes:
+      - "${XRC_DATA:?}/caddy-data:/data"
+      - "${XRC_DATA:?}/caddy-config:/config"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      <<: *health
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:8080/health"]
+
+networks:
+  default:
+    labels:
+      io.xrayc.panel.instance: "${XRC_INSTANCE:?}"
+      io.xrayc.panel.owner: "${XRC_OWNER:?}"

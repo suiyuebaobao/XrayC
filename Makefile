@@ -273,6 +273,48 @@ check-v2-deploy-contract:
 compose-check:
 	$(COMPOSE) config --services
 
+# 面板交付与接入节点打包分离。只有 panel-images 在 Linux 调用 Docker。
+# 分阶段目标也支持在隔离构建机制作镜像，再交给独立签名机离线打包。
+PANEL_VERSION ?=
+PANEL_ARCHES ?= arm64 amd64
+PANEL_PREBUILT ?= deploy/artifacts/panel-build/$(PANEL_VERSION)
+PANEL_IMAGES ?= deploy/artifacts/panel-images/$(PANEL_VERSION)
+PANEL_OUTPUT ?= deploy/artifacts/panel/$(PANEL_VERSION)
+PANEL_SIGNING_KEY ?=
+PANEL_REGISTRY ?=
+PANEL_REGISTRY_PROOF ?= deploy/artifacts/panel-registry/$(PANEL_VERSION)
+PANEL_RELEASE_URL ?=
+PANEL_RELEASE_DATE ?=
+.PHONY: panel-binaries panel-images package-panel-artifacts verify-panel-registry package-panel-release check-panel
+panel-binaries:
+	@bash scripts/prepare-panel-binaries.sh "$(PANEL_VERSION)" "$(PANEL_PREBUILT)" $(PANEL_ARCHES)
+
+panel-images:
+	@python3 scripts/build-panel-images.py --version "$(PANEL_VERSION)" --input "$(PANEL_PREBUILT)" \
+		--output "$(PANEL_IMAGES)" $(foreach arch,$(PANEL_ARCHES),--arch $(arch))
+
+package-panel-artifacts:
+	@test -n "$(PANEL_VERSION)" && test -n "$(PANEL_SIGNING_KEY)" || { echo '必须指定 PANEL_VERSION 与独立的 PANEL_SIGNING_KEY' >&2; exit 2; }
+	@python3 -B scripts/panel/package.py --version "$(PANEL_VERSION)" --input "$(PANEL_IMAGES)" \
+		--output "$(PANEL_OUTPUT)" --signing-key "$(PANEL_SIGNING_KEY)"
+
+# 回查只读，不会推送。正式包必须使用回查后的输入、实际版本目录和独立签名身份。
+verify-panel-registry:
+	@test -n "$(PANEL_VERSION)" && test -n "$(PANEL_REGISTRY)" || { echo '必须指定固定版本和 Registry 前缀' >&2; exit 2; }
+	@python3 -B scripts/panel/registry.py --version "$(PANEL_VERSION)" --registry "$(PANEL_REGISTRY)" \
+		--input "$(PANEL_IMAGES)" --output "$(PANEL_REGISTRY_PROOF)"
+
+package-panel-release:
+	@test -n "$(PANEL_VERSION)" && test -n "$(PANEL_SIGNING_KEY)" && test -n "$(PANEL_RELEASE_URL)" && test -n "$(PANEL_RELEASE_DATE)" || { echo '缺少版本、签名身份、HTTPS 版本目录或发布日期' >&2; exit 2; }
+	@python3 -B scripts/panel/package.py --published --version "$(PANEL_VERSION)" --date "$(PANEL_RELEASE_DATE)" \
+		--input "$(PANEL_REGISTRY_PROOF)" --output "$(PANEL_OUTPUT)" --signing-key "$(PANEL_SIGNING_KEY)" --base-url "$(PANEL_RELEASE_URL)"
+
+check-panel:
+	@python3 -B scripts/test-panel-package.py
+	@python3 -I -B scripts/test-panel-registry.py
+	@python3 -I -B scripts/test-panel-github.py
+	@python3 -B scripts/test-panel-lifecycle.py
+
 package-docker-artifacts:
 	mkdir -p $(ARTIFACT_DIR)
 	$(COMPOSE) build api caddy
