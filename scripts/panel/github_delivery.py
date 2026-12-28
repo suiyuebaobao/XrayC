@@ -105,7 +105,10 @@ def gh(path, output=None):
     if output:
         cmd += ["-H", "Accept: application/octet-stream"]
     p = subprocess.run(cmd, stdout=output or subprocess.PIPE, stderr=subprocess.PIPE, timeout=900)
-    require(p.returncode == 0, "asset_read_failed")
+    if p.returncode:
+        match = re.search(rb"HTTP (\d{3})", p.stderr or b"")
+        status = match[1].decode() if match else "unknown"
+        raise Reject(("asset_read_failed_" if output else "draft_read_failed_") + status)
     if not output:
         return json_object(p.stdout)
 
@@ -158,9 +161,12 @@ def push(version, folder, receipts, tmp):
                 require("sha256:" + hashlib.sha256(existing.stdout).hexdigest() == digests[role],
                         "tag_already_used")
                 continue
-            require(any(x in existing.stderr.lower() for x in
-                        (b"manifest unknown", b"name unknown", b"manifest_unknown", b"name_unknown")),
-                    "existing_tag_lookup_failed")
+            message = existing.stderr.lower()
+            if not any(x in message for x in
+                       (b"manifest unknown", b"name unknown", b"manifest_unknown", b"name_unknown")):
+                cause = next((s for s in ("denied", "unauthorized", "forbidden", "404", "403", "timeout")
+                              if s.encode() in message), "unknown")
+                raise Reject("existing_tag_lookup_failed_" + cause)
             tasks.append((src, dst))
     for src, dst in tasks:
         require(skopeo("copy", "--all", "--preserve-digests", "--dest-authfile", str(auth),
