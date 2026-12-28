@@ -38,7 +38,7 @@ XrayC V2 是基于 Rust 与 Xray 单内核的中转节点控制系统，接入�
 - 入口（`access_entries.node_domain_id`）和本机出口（`exit_endpoints.node_domain_id`，免证书出口留空）可下拉选用节点某域名，订阅按入口选中域名输出 SNI/地址。支持防封轮换：节点囤多个已签好证书的备用域名，某域名被墙时把入口下拉切到另一个域名即切流量，订阅内容随之更新、客户端刷新订阅迁过去。
 - 协议护栏按“选中域名 kind”判定：CF 域名只放 (VLESS|Trojan) + (WS/gRPC/XHTTP) + TLS（含 Trojan-WS，不再限死 VLESS-WS），Reality/HY2/SS/裸 TCP 无法过 CF；直连域名再加 Trojan、HY2、VLESS-TLS；不选域名（留空、免证书）放 Reality / Shadowsocks 2022，本机出口额外允许 SOCKS5 / HTTP。要证书协议在无证书域名节点上须在协议字段校验之前被拦（提示“请先配域名直连地址”）。同节点 enabled 入口端口唯一，CF 入口落 443/8443/2053/2083/2087/2096。
 - agent 从心跳下发的 `node_domains` 列表遍历逐个签证书：`kind=direct`→HTTP-01、`kind=cf`→DNS-01（`certbot-dns-cloudflare` + CF API Token，不落控制面库），各域名 `x509 -checkend` 仍有效即跳过。删除仍被入口/出口引用的 `node_domain` 行必须拒绝。
-- CF 域名证书走 DNS-01（`cf_cert_mode=dns01`，默认）：用 `certbot-dns-cloudflare` + CF API Token 给橙云域名签**它自己的**真 LE 证书，CF 入口证书锚定 `/etc/letsencrypt/live/{cf_domain}/`，`certbot renew` 自动续期；无 token 时退回 `reuse_direct` 复用灰云证书并要求 CF 控制台 SSL=Full（非 strict）。CF API Token 仿 SSH 凭据，仅安装/续期期用、写节点本机 `/etc/letsencrypt/cloudflare.ini`（0600），**不落控制面库、不入日志/审计/心跳**。失败/卡死的部署任务可在前端删除/取消，`waiting_for_server` 等非终态超时自动标记 failed。详见 `开发方案.md` §2.2.1。
+- CF 域名证书走 DNS-01（`cf_cert_mode=dns01`，默认）：用 `certbot-dns-cloudflare` + CF API Token 给橙云域名签**它自己的**真 LE 证书，CF 入口证书锚定 `/etc/letsencrypt/live/{cf_domain}/`，`certbot renew` 自动续期；无 token 时退回 `reuse_direct` 复用灰云证书并要求 CF 控制台 SSL=Full（非 strict）。CF API Token 仿 SSH 凭据，仅安装/续期期用、写节点本机 `/etc/letsencrypt/cloudflare.ini`（0600），**不落控制面库、不入日志/审计/心跳**。失败/卡死的部署任务可在前端删除/取消，`waiting_for_server` 等非终态超时自动标记 failed。详见 `开发方案.md` `2.2.1。
 - HY2 出口配置支持 `password` 或 `auth` 两种认证字段；二者只允许进入 access-agent 必需配置，不得出现在订阅、前端明文回显或公开日志中。
 
 ## 本地验证
@@ -105,23 +105,23 @@ curl http://127.0.0.1:8080/health
 只有依赖、Dockerfile、Compose、迁移、部署脚本变化或最终交付验收时，才运行 `make rebuild` 重建镜像；日常开发保持已有容器运行，避免重复构建。`make up`、`make restart`、`make rebuild`、`make rebuild-backend`、`make rebuild-frontend`、`make check-smoke` 和 `make check-runtime` 都会执行 `make check-running-current`，要求运行容器 image id 与当前本地镜像 tag 一致，不能让旧版本容器继续运行。
 后端 Dockerfile 使用 BuildKit cache mount 缓存 cargo registry 和 release target，依赖不变时后续重建会明显减少重复编译时间。
 
-## 应用商店离线交付
+## 应用商店面板安装与升级
 
-XrayC Panel [2026.12.28 正式发布](https://github.com/suiyuebaobao/XrayC/releases/tag/panel-2026.12.28)。按目标平台下载一个离线安装包、[签名清单](https://suiyuebaobao.github.io/XrayC/2026.12.28/xrayc-panel-manifest.json)、[清单签名](https://suiyuebaobao.github.io/XrayC/2026.12.28/xrayc-panel-manifest.json.sig)与[校验列表](https://suiyuebaobao.github.io/XrayC/2026.12.28/xrayc-panel.sha256)。只在独立核对公钥和验证程序指纹之后执行安装。
+[Panel 2026.12.29 正式发布](https://github.com/suiyuebaobao/XrayC/releases/tag/panel-2026.12.29) 支持 Linux AMD64 与 ARM64。[C-SSH 交接](文档/交接/C-SSH应用商店正式发布交接.md)列出固定信任材料、七个直达文件和镜像摘要。
 
-- [Linux AMD64 离线包](https://suiyuebaobao.github.io/XrayC/2026.12.28/xrayc-panel-linux-amd64.tar.gz) 约 202 MiB
-- [Linux ARM64 离线包](https://suiyuebaobao.github.io/XrayC/2026.12.28/xrayc-panel-linux-arm64.tar.gz) 约 197 MiB
+- [轻量安装与更新](文档/交接/C-SSH轻量安装与增量更新.md)可先 `plan` 预估流量，再 `install` 或 `upgrade`。从 `2026.12.28` 实测升级只取 2 个新层。缓存为空仍要下载运行依赖，服务切换需要冷备维护窗口。
+- 完整离线安装按架构选择 [AMD64](https://suiyuebaobao.github.io/XrayC/2026.12.29/xrayc-panel-linux-amd64.tar.gz) 或 [ARM64](https://suiyuebaobao.github.io/XrayC/2026.12.29/xrayc-panel-linux-arm64.tar.gz)，同时保留[清单](https://suiyuebaobao.github.io/XrayC/2026.12.29/xrayc-panel-manifest.json)、[签名](https://suiyuebaobao.github.io/XrayC/2026.12.29/xrayc-panel-manifest.json.sig)和[校验列表](https://suiyuebaobao.github.io/XrayC/2026.12.29/xrayc-panel.sha256)。[旧版完整包和信任材料](文档/交接/C-SSH应用商店正式发布交接-2026.12.28.md)继续可用。
 
 面板包含 API、Worker、编译后的 Web、Caddy、PostgreSQL 和数据库迁移。默认只绑定宿主环回端口。接入节点仍由管理员单独部署。
 
-服务端要求 Docker Engine 28+（含 docker-init）、Compose 2.20+、Python 3.10+、OpenSSL、GNU tar 和 root。使用可信渠道预置[验证器](https://raw.githubusercontent.com/suiyuebaobao/XrayC/af488c0a08065faada0bcbfba8eef82da8c6a625/scripts/panel/verify.py)及[公钥](https://raw.githubusercontent.com/suiyuebaobao/XrayC/af488c0a08065faada0bcbfba8eef82da8c6a625/deploy/panel-github/release-2026.12.28.pem)。通过独立信任渠道确认验证器 SHA-256 为 `26808b93404cf46508bc764549393fb17c61282d1347d5c0297b1ee45dbee229`，公钥 SPKI 指纹为下方固定值。目标目录必须是未使用的新路径。
+服务端要求 Docker Engine 28+（含 docker-init）、Compose 2.20+、Python 3.10+、OpenSSL、GNU tar 和 root。使用可信渠道预置[验证器](https://raw.githubusercontent.com/suiyuebaobao/XrayC/587bf7392c5e6796ce4fef4aee845ab27cee4f57/scripts/panel/verify.py)及[公钥](https://raw.githubusercontent.com/suiyuebaobao/XrayC/587bf7392c5e6796ce4fef4aee845ab27cee4f57/deploy/panel-github/release-2026.12.29.pem)。通过独立信任渠道确认验证器 SHA-256 为 `26808b93404cf46508bc764549393fb17c61282d1347d5c0297b1ee45dbee229`，公钥 SPKI 指纹为下方固定值。目标目录必须是未使用的新路径。
 
 ```sh
-python3 -I verify.py --require-published --version 2026.12.28 \
-  --source https://suiyuebaobao.github.io/XrayC/2026.12.28/ \
-  --public-key release-2026.12.28.pem \
+python3 -I verify.py --require-published --version 2026.12.29 \
+  --source https://suiyuebaobao.github.io/XrayC/2026.12.29/ \
+  --public-key release-2026.12.29.pem \
   --key-id sha256:42b96e0a5ba389e91f9ca903a065a188231d89559a2ad819082acb1d1f64feb7 \
-  --dest /root/xrayc-verified-2026.12.28
+  --dest /root/xrayc-verified-2026.12.29
 ```
 
 验签通过后，用解包目录内的 `panelctl.py install --instance <名称>` 安装，检查 `status` 确认健康后通过 `claim --output` 一次领取初始凭据。密钥文件不得放入网站目录或公开仓库。
