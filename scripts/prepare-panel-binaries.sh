@@ -14,6 +14,16 @@ mkdir -p "$(dirname "$output")"
 mkdir "$output"
 output=$(cd "$output" && pwd)
 export CARGO_PROFILE_RELEASE_STRIP=symbols XRAYC_BUILD_ID="$version" VITE_BUILD_ID="$version"
+# 避免 Rust 错误位置将构建机的用户目录、依赖目录或源码路径带入发布程序。
+# 沿用调用方已有的编译选项，编码参数分隔符允许路径包含空格。
+flags=${CARGO_ENCODED_RUSTFLAGS-}
+if [[ -z "$flags" && -n "${RUSTFLAGS-}" ]]; then
+  flags=${RUSTFLAGS// /$'\x1f'}
+fi
+for path in "$HOME" "${CARGO_HOME:-$HOME/.cargo}" "$PWD"; do
+  flags="${flags:+$flags$'\x1f'}--remap-path-prefix=$path=/build/xrayc"
+done
+export CARGO_ENCODED_RUSTFLAGS="$flags"
 for arch in "$@"; do
   case "$arch" in
     arm64) cpu=aarch64 ;;

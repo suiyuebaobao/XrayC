@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -17,10 +18,12 @@ import sys
 import tarfile
 import tempfile
 from urllib.error import HTTPError
+import zlib
 
 from images import archive_name, image_specs, inspect_images
+from light_transport import decode_index, seed_archive
 import registry
-from verify import (ARCHES, ROLES, MANIFEST, SIGNATURE, CHECKSUMS, Reject, Source,
+from verify import (ARCHES, ROLES, MANIFEST, SIGNATURE, CHECKSUMS, HEX, MIB, Reject, Source,
                     VERSION, json_object, package_name, regular_file, require, verify)
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,6 +33,8 @@ REGISTRY = "ghcr.io/suiyuebaobao/xrayc"
 PAGES = "https://suiyuebaobao.github.io/XrayC"
 PAGE_LIMIT = 990_000_000
 ARTIFACTS = (MANIFEST, SIGNATURE, CHECKSUMS, *(package_name(a) for a in ARCHES))
+LIGHT = "xrayc-panel-light.pyz"
+LIGHT_SUM = "xrayc-panel-light.sha256"
 
 
 def sha(path):
@@ -48,7 +53,26 @@ def pins(version):
             "invalid_policy")
     require(data["public_key"] == f"release-{version}.pem" and
             sha(Path(__file__).with_name("verify.py")) == data["verifier_sha256"], "unexpected_verifier")
+    if "light_bootstrap" in data:
+        item = data["light_bootstrap"]
+        require(isinstance(item, dict) and isinstance(item.get("version"), str)
+                and VERSION.fullmatch(item["version"]) and "-" not in item["version"]
+                and isinstance(item.get("sha256"), str) and HEX.fullmatch(item["sha256"])
+                and type(item.get("size")) is int and 0 < item["size"] <= MIB,
+                "invalid_bootstrap_policy")
     return data
+
+
+def release_files(policy):
+    # 旧版始终只取原五件套。只有独立锁定引导程序的版本才能新增两项。
+    return ARTIFACTS + ((LIGHT, LIGHT_SUM) if "light_bootstrap" in policy else ())
+
+
+def check_bootstrap(folder, item):
+    require((folder / LIGHT).stat().st_size == item["size"] and sha(folder / LIGHT) == item["sha256"],
+            "unexpected_light_bootstrap")
+    require(Source(str(folder)).small(LIGHT_SUM, 256) == f"{item['sha256']}  {LIGHT}\n".encode(),
+            "invalid_bootstrap_checksum")
 
 
 def check_inputs(folder, version, policy):
@@ -118,7 +142,8 @@ def fetch(release_id, version, dest, inputs=False):
     expected = "panel-input-" if inputs else "panel-"
     require(meta["tag_name"] == expected + version and (not inputs or meta["draft"] is True),
             "wrong_release")
-    names = ([f"{a}-images.{kind}" for a in ARCHES for kind in ("tar", "json")] if inputs else ARTIFACTS)
+    names = ([f"{a}-images.{kind}" for a in ARCHES for kind in ("tar", "json")]
+             if inputs else release_files(pins(version)))
     files = {a["name"]: a for a in meta["assets"]}
     require(len(files) == len(meta["assets"]) and set(names) == set(files), "wrong_asset_set")
     dest.mkdir(parents=True, exist_ok=False)
@@ -206,9 +231,56 @@ def join_receipts(folder, receipts, output, version):
         new.rename(output)
 
 
+def check_ranges(folder, doc, arch):
+    """从离线包独立解码每个签名区段，对照整包解压结果，绝不执行发布资产。"""
+    layers, total, skeleton = decode_index(doc, arch)
+    path = folder / package_name(arch)
+    with tempfile.TemporaryFile() as raw, regular_file(path) as source:
+        seed_archive(raw, layers, total, skeleton, doc, arch)
+        for layer in layers:
+            source.seek(layer["offset"])
+            raw.seek(layer["tar_offset"])
+            digest = hashlib.sha256()
+            decoder = zlib.decompressobj(-15)
+            packed, remaining = layer["length"], layer["size"]
+            while packed:
+                block = source.read(min(packed, MIB))
+                require(block, "truncated_light_range")
+                packed -= len(block)
+                if not packed:
+                    # 与客户端相同，用空的 DEFLATE 结束块封闭 FULL_FLUSH 分段。
+                    block += b"\x03\x00"
+                while block:
+                    data = decoder.decompress(block, min(MIB, remaining + 1))
+                    require(not decoder.unused_data and len(data) <= remaining, "invalid_light_range")
+                    remaining -= len(data)
+                    raw.write(data)
+                    digest.update(data)
+                    block = decoder.unconsumed_tail
+            require(decoder.eof and not remaining and "sha256:" + digest.hexdigest() == layer["digest"],
+                    "light_layer_digest_mismatch")
+        # 索引还携带控制文件和中间元数据。将每一字节与签名的完整包对照。
+        raw.seek(0)
+        source.seek(0)
+        with gzip.GzipFile(fileobj=source, mode="rb") as full:
+            while True:
+                chunk = raw.read(MIB)
+                require(chunk == full.read(MIB), "light_payload_mismatch")
+                if not chunk:
+                    break
+
+
 def check_site(folder, version):
     policy = pins(version)
-    doc = json_object((folder / MANIFEST).read_bytes())
+    require({p.name for p in folder.iterdir()} == set(release_files(policy)), "wrong_asset_set")
+    doc = json_object(Source(str(folder)).small(MANIFEST, MIB))
+    if "light_bootstrap" in policy:
+        check_bootstrap(folder, policy["light_bootstrap"])
+    require(("light_bootstrap" in doc) == ("light_bootstrap" in policy)
+            and doc.get("light_bootstrap") == policy.get("light_bootstrap"), "bootstrap_policy_mismatch")
+    if "light_bootstrap" in policy:
+        require(isinstance(doc.get("light"), dict) and set(doc["light"]) == set(ARCHES),
+                "missing_light_index")
     for arch in ARCHES:
         with tempfile.TemporaryDirectory() as tmp:
             verify(Source(str(folder)), PINS / policy["public_key"], version, Path(tmp) / "checked",
@@ -216,6 +288,8 @@ def check_site(folder, version):
         require(doc["artifact_urls"][arch] == f"{PAGES}/{version}/{package_name(arch)}", "wrong_pages_root")
         require(all(i["repository"] == f"{REGISTRY}/panel-{role}"
                     for role, i in doc["images"][arch].items()), "wrong_registry")
+        if "light_bootstrap" in policy:
+            check_ranges(folder, doc, arch)
 
 
 def previous_versions(version, release_id):
@@ -240,7 +314,6 @@ def pages(version, release_id, directory):
     births = previous_versions(version, release_id)
     directory.mkdir()
     for name, release in births.items():
-        pins(name)
         fetch(str(release), name, directory / name)
         check_site(directory / name, name)
     require(sum(f.stat().st_size for f in directory.rglob("*") if f.is_file()) <= PAGE_LIMIT, "site_too_large")
@@ -281,5 +354,6 @@ if __name__ == "__main__":
         main()
     except Reject as exc:
         sys.exit(str(exc))
-    except (KeyError, ValueError, OSError, subprocess.SubprocessError, tarfile.TarError):
+    except (KeyError, ValueError, OSError, EOFError, TypeError, subprocess.SubprocessError,
+            tarfile.TarError, zlib.error):
         sys.exit("github_delivery_failed")

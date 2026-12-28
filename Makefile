@@ -285,7 +285,13 @@ PANEL_REGISTRY ?=
 PANEL_REGISTRY_PROOF ?= deploy/artifacts/panel-registry/$(PANEL_VERSION)
 PANEL_RELEASE_URL ?=
 PANEL_RELEASE_DATE ?=
-.PHONY: panel-binaries panel-images package-panel-artifacts verify-panel-registry package-panel-release check-panel
+PANEL_LIGHT_OUTPUT ?= deploy/artifacts/panel-light/$(PANEL_VERSION)/xrayc-panel-light.pyz
+PANEL_BOOTSTRAP_VERSION ?= 1.0.0
+.PHONY: panel-binaries panel-images panel-light package-panel-artifacts verify-panel-registry package-panel-release check-panel
+panel-light:
+	@test -n "$(PANEL_VERSION)" || { echo '必须指定引导程序版本 PANEL_VERSION' >&2; exit 2; }
+	@python3 -I -B scripts/panel/build_light.py --output "$(PANEL_LIGHT_OUTPUT)"
+
 panel-binaries:
 	@bash scripts/prepare-panel-binaries.sh "$(PANEL_VERSION)" "$(PANEL_PREBUILT)" $(PANEL_ARCHES)
 
@@ -306,10 +312,13 @@ verify-panel-registry:
 
 package-panel-release:
 	@test -n "$(PANEL_VERSION)" && test -n "$(PANEL_SIGNING_KEY)" && test -n "$(PANEL_RELEASE_URL)" && test -n "$(PANEL_RELEASE_DATE)" || { echo '缺少版本、签名身份、HTTPS 版本目录或发布日期' >&2; exit 2; }
-	@python3 -B scripts/panel/package.py --published --version "$(PANEL_VERSION)" --date "$(PANEL_RELEASE_DATE)" \
+	@python3 -B scripts/panel/package.py --published --light --bootstrap-version "$(PANEL_BOOTSTRAP_VERSION)" --version "$(PANEL_VERSION)" --date "$(PANEL_RELEASE_DATE)" \
 		--input "$(PANEL_REGISTRY_PROOF)" --output "$(PANEL_OUTPUT)" --signing-key "$(PANEL_SIGNING_KEY)" --base-url "$(PANEL_RELEASE_URL)"
 
 check-panel:
+	@python3 -I -B scripts/test-panel-light-pack.py
+	@python3 -I -B scripts/test-panel-light-cache.py
+	@python3 -I -B scripts/test-panel-light-transport.py
 	@python3 -B scripts/test-panel-package.py
 	@python3 -I -B scripts/test-panel-registry.py
 	@python3 -I -B scripts/test-panel-github.py

@@ -171,8 +171,8 @@ class PanelLifecycle(unittest.TestCase):
     def test_unknown_container_logs_and_secrets_never_returned(self):
         secret = secrets.token_hex(20)
         content = f"2026-12-27T03:06:00.000Z ERROR {secret}\n2026-12-27T03:06:02.000Z starting xrayc worker\n"
-        with patch("lib.runtime.subprocess.run", return_value=subprocess.CompletedProcess([], 0, content.encode())):
-            events = runtime.events("container", 50)
+        with patch("lib.runtime._docker_lines", return_value=content.encode().splitlines()):
+            events = list(runtime.events("container", 50))
         self.assertEqual(events[0]["event"], "redacted")
         self.assertEqual(events[1]["event"], "worker_start")
         self.assertFalse(secret in json.dumps(events))
@@ -229,16 +229,23 @@ class PanelLifecycle(unittest.TestCase):
         self.assertFalse((self.base / "logs/services.jsonl").exists())
 
     def test_unreadable_container_logs_fail_before_any_stop_or_partial_archive(self):
-        secret = secrets.token_hex(30)
-        success = subprocess.CompletedProcess([], 0, b"2026-12-28T02:05:46.000Z INFO api started\n")
-        for error in [subprocess.TimeoutExpired("logs", 30), OSError("unavailable"),
-                      subprocess.CompletedProcess([], 1, secret.encode())]:
+        log_marker = "synthetic log message for redaction checks"
+        launch = subprocess.Popen
+
+        def mock_cli(step):
+            if isinstance(step, Exception):
+                raise step
+            child = f"import sys;print('2026-12-28T02:05:46.000Z INFO {log_marker}');sys.exit({step})"
+            return launch([sys.executable, "-c", child], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+        for error in [subprocess.TimeoutExpired("logs", 30), OSError("unavailable"), 1]:
             panel, _, state = self.removal_fixture()
+            stages = iter([0, error, 0, 0])
             with self.subTest(case=type(error).__name__), \
-                    patch("lib.runtime.subprocess.run", side_effect=[success, error]), \
+                    patch("lib.runtime.subprocess.Popen", side_effect=lambda *_a, **_k: mock_cli(next(stages))), \
                     self.assertRaisesRegex(c.Failure, "log_read_failed") as caught:
                 self.uninstall(panel, state)
-            self.assertNotIn(secret, str(caught.exception))
+            self.assertNotIn(log_marker, str(caught.exception))
             panel.compose.assert_not_called()
             self.assertFalse((self.base / "logs/services.jsonl").exists())
 
@@ -264,18 +271,62 @@ class PanelLifecycle(unittest.TestCase):
                     item["State"]["Running"] = False
             if action == "down":
                 items.clear()
-        def logs(argv, **kwargs):
-            calls.append(argv[-1])
+        def logs(container, tail):
+            self.assertEqual(tail, "all")
+            calls.append(container)
             self.assertTrue(all(item["State"]["Running"] for item in items.values()))
-            line = f"2026-12-28T01:00:01.000Z INFO {secret}\n"
-            return subprocess.CompletedProcess([], 0, line.encode())
+            yield f"2026-12-28T01:00:01.000Z INFO {secret}".encode()
         panel.compose.side_effect = compose
-        with patch("lib.runtime.subprocess.run", side_effect=logs):
+        with patch("lib.runtime._docker_lines", side_effect=logs):
             result = self.uninstall(panel, state)
         self.assertEqual(calls, ["sample-" + s for s in runtime.SERVICES] + ["stop", "down"])
         self.assertEqual(result["state"], "uninstalled")
         self.assertNotIn(secret, archive.read_text())
         self.assertEqual({row["event"] for row in map(json.loads, archive.read_text().splitlines())}, {"redacted"})
+
+    def test_archive_streams_all_retained_history_and_preserves_previous_bytes(self):
+        _, items, _ = self.removal_fixture()
+        path = self.base / "logs/services.jsonl"
+        previous = b'{"at":"2026-12-26T00:00:00Z","event":"redacted"}\n'
+        path.write_bytes(previous)
+        launch = subprocess.Popen
+        child = """
+import sys
+for i in range(480):
+    print(f"2026-12-28T00:00:00.{i:09d}Z INFO confidential-value", flush=True)
+sys.stdout.write("2026-12-28T00:00:01.000Z ERROR " + "x" * 200000 + "never-expose")
+"""
+
+        def logs(argv, **kwargs):
+            self.assertEqual(argv[:-1], ["docker", "logs", "--timestamps", "--tail", "all"])
+            return launch([sys.executable, "-c", child], **kwargs)
+        with patch("lib.runtime.subprocess.Popen", side_effect=logs):
+            runtime.archive_events(items, path.parent)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertTrue(path.read_bytes().startswith(previous))
+        entries = list(map(json.loads, path.read_text().splitlines()[1:]))
+        self.assertEqual(len(entries), 481 * len(items))
+        for name in runtime.SERVICES:
+            self.assertEqual(sum(e["service"] == name for e in entries), 481)
+        self.assertEqual([e["at"] for e in entries], sorted(e["at"] for e in entries))
+        self.assertNotIn("confidential-value", path.read_text())
+        self.assertNotIn("never-expose", path.read_text())
+        self.assertEqual(entries[-1]["level"], "error")
+
+    def test_archive_failure_cannot_truncate_existing_history(self):
+        panel, _, state = self.removal_fixture()
+        path = self.base / "logs/services.jsonl"
+        path.write_bytes(b'{"event":"redacted"}\n')
+        before = path.read_bytes()
+
+        def failed(*args):
+            yield {"at": "2026-12-28T01:00:01.000Z", "level": "info", "event": "redacted"}
+            raise c.Failure("log_read_failed")
+        with patch("lib.runtime.events", side_effect=failed), self.assertRaisesRegex(c.Failure, "log_read_failed"):
+            self.uninstall(panel, state)
+        panel.compose.assert_not_called()
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(list(path.parent.iterdir()), [path])
 
     def test_upgrade_preflight_fails_before_stopping_and_creating_snapshot(self):
         panel, items, _ = self.removal_fixture()

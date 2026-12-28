@@ -1,0 +1,21 @@
+{
+  "algorithm": "RSA-PKCS1-v1_5-SHA256",
+  "contract_version": 1,
+  "file_checksums": {
+    "amd64-images.json": "169a6b2debabbf0a8adc0d39c5c0a72167ed686edee7b494c13b161c85da5735",
+    "amd64-images.tar": "8c15ea8fc08db5a18c980739a48c8d05b51cbd5257a4f1e6bff820f341aa83b3",
+    "arm64-images.json": "116094e0c7d1b5d4317379f34b3378f4b4da4323dc3cb2c511586c6d1f4d99df",
+    "arm64-images.tar": "19f0bac8431388212de7793b358126af8d2d042facb5410b7b51b1c7cb637ac2"
+  },
+  "key_id": "sha256:42b96e0a5ba389e91f9ca903a065a188231d89559a2ad819082acb1d1f64feb7",
+  "light_bootstrap": {
+    "sha256": "fb2f7b90f7843c7667d2574c25c0ffafb9c3a25b7db9f6e4bc779f45100c5228",
+    "size": 18100,
+    "version": "1.0.0"
+  },
+  "product_id": "xrayc",
+  "public_key": "release-2026.12.29.pem",
+  "require_published": true,
+  "verifier": "verify.py",
+  "verifier_sha256": "26808b93404cf46508bc764549393fb17c61282d1347d5c0297b1ee45dbee229"
+}

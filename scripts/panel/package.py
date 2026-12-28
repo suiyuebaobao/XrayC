@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import argparse
 import datetime
-import gzip
 import hashlib
 import io
 import json
@@ -18,8 +17,12 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import zlib
+
+import build_light
 
 from images import image_specs, inspect_images
+from light_pack import compress_bundle, image_layers
 from verify import (
     ALGORITHM, ARCHES, CANDIDATE_KEY_ID, CHECKSUMS, LAUNCHERS, MANIFEST, MAX_ARCHIVE, MIB,
     SIGNATURE, VERSION, Reject, assert_signature, checksum_list, https_base,
@@ -116,7 +119,7 @@ def add_bytes(archive, name, data, timestamp):
 
 
 def write_bundle(source: Path, folder: Path, arch: str, meta: dict,
-                 launchers: dict, base_url: str | None, *, published: bool = False) -> None:
+                 launchers: dict, base_url: str | None, *, published: bool = False, light: bool = False) -> None:
     version = meta["version"]
     images = image_specs(source, arch, version)
     if published:
@@ -134,18 +137,25 @@ def write_bundle(source: Path, folder: Path, arch: str, meta: dict,
             # 只离线核对构建机从真实仓库取回的证据；签名机不接触推送凭据。
             from registry import validate_evidence
             validate_evidence(source, images, arch, version)
+        layers = image_layers(stream, required=light or published)
+        stream.seek(0)
         reader = HashReader(stream)
-        with destination.open("xb") as raw, gzip.GzipFile(
-            filename="", mode="wb", compresslevel=1, fileobj=raw, mtime=0
-        ) as gz, tarfile.open(fileobj=gz, mode="w|", bufsize=MIB, copybufsize=MIB) as bundle:
-            for name, data in launchers.items():
-                add_bytes(bundle, name, data, timestamp)
-            add_file(bundle, "images.tar", before.st_size, reader, timestamp)
-            after = os.fstat(stream.fileno())
-            require((before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns),
-                    "image_changed_during_packaging")
-            release.update(architecture=arch, images=images, images_tar_sha256=reader.digest.hexdigest())
-            add_bytes(bundle, "release.json", canonical(release), timestamp)
+        # 临时文件只存在于私有构建目录，一次只写一个架构。直接使用 tarfile 的真实
+        # 偏移，避免大文件的 PAX 头及尾部补齐导致 Range 指错位置。
+        with tempfile.TemporaryFile(dir=folder) as uncompressed:
+            with tarfile.open(fileobj=uncompressed, mode="w:", copybufsize=MIB) as bundle:
+                for name, data in launchers.items():
+                    add_bytes(bundle, name, data, timestamp)
+                add_file(bundle, "images.tar", before.st_size, reader, timestamp)
+                images_start = bundle.offset - before.st_size - (-before.st_size % tarfile.BLOCKSIZE)
+                after = os.fstat(stream.fileno())
+                require((before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns),
+                        "image_changed_during_packaging")
+                release.update(architecture=arch, images=images, images_tar_sha256=reader.digest.hexdigest())
+                add_bytes(bundle, "release.json", canonical(release), timestamp)
+            index = compress_bundle(uncompressed, destination, layers, images_start)
+            if index is not None:
+                meta.setdefault("light", {})[arch] = index
     digest = hashlib.sha256()
     with destination.open("rb") as raw:
         for chunk in iter(lambda: raw.read(MIB), b""):
@@ -183,7 +193,7 @@ def launcher_files(root: Path) -> dict:
 
 def build(source: Path, output: Path, version: str, signing_key: Path,
           date: str, base_url: str | None, *, launchers: Path = ROOT / "deploy/panel",
-          published: bool = False) -> dict:
+          published: bool = False, light: bool = False, bootstrap_version: str | None = None) -> dict:
     require(VERSION.fullmatch(version) and len(version) < 100, "invalid_version")
     require(not os.path.lexists(output), "output_already_exists")
     require(datetime.date.fromisoformat(date).isoformat() == date, "invalid_date")
@@ -210,13 +220,20 @@ def build(source: Path, output: Path, version: str, signing_key: Path,
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".pack-") as tmp:
         staged = Path(tmp) / "output"
         staged.mkdir(mode=0o700)
+        if bootstrap_version is not None:
+            require(VERSION.fullmatch(bootstrap_version) and "-" not in bootstrap_version,
+                    "invalid_bootstrap_version")
+            size, digest = build_light.deliver(staged / "xrayc-panel-light.pyz")
+            meta["light_bootstrap"] = {"version": bootstrap_version, "size": size, "sha256": digest}
+            light = True
         for arch in arches:
-            write_bundle(source / arch, staged, arch, meta, scripts, base_url, published=published)
+            write_bundle(source / arch, staged, arch, meta, scripts, base_url, published=published, light=light)
         if published:
             meta["publication"] = "published"
         for arch in arches:
             validate(meta, version, arch, key_id)
         raw = canonical(meta)
+        require(len(raw) <= MIB, "manifest_too_large")
         signature = ssl_tool("dgst", "-sha256", "-sign", str(signing_key), data=raw,
                              error="manifest_signing_failed")
         assert_signature(raw, signature, public, Path(tmp), published=published)
@@ -238,16 +255,18 @@ def main() -> None:
     cli.add_argument("--signing-key", type=Path, required=True)
     cli.add_argument("--date", default=datetime.datetime.now(datetime.timezone.utc).date().isoformat())
     cli.add_argument("--base-url", help="授权的实际 HTTPS 分发目录，默认只声明离线文件")
+    cli.add_argument("--light", action="store_true", help="要求输入的所有架构均可生成分层下载索引")
+    cli.add_argument("--bootstrap-version", help="随包发布受信引导程序和摘要，在清单中一同签名")
     cli.add_argument("--published", action="store_true", help="仅用于已有发布凭据及双架构远程摘要的正式版本")
     args = cli.parse_args()
     try:
         result = build(args.input, args.output, args.version, args.signing_key, args.date, args.base_url,
-                       published=args.published)
+                       published=args.published, light=args.light, bootstrap_version=args.bootstrap_version)
         print(json.dumps(result))
     except Reject as exc:
         sys.exit(json.dumps({"packaged": False, "error": str(exc)}))
     except (OSError, EOFError, tarfile.TarError, ValueError, KeyError, TypeError,
-            subprocess.SubprocessError, AttributeError, IndexError, RecursionError):
+            subprocess.SubprocessError, AttributeError, IndexError, RecursionError, zlib.error):
         sys.exit('{"packaged":false,"error":"invalid_build_input_or_io_failure"}')
 
 

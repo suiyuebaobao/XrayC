@@ -1,12 +1,18 @@
 """本地 Docker Engine 与 PostgreSQL 运行边界。
 只认已记录的 Compose 项目、实例标签和资源 ID。日志重建为固定事件，不转发容器原始文本。
 """
+import contextlib
 import datetime
+import heapq
 import http.client
 import json
 import os
 import re
+import select
+import shutil
+import stat
 import subprocess
+import tempfile
 import time
 from collections import deque
 
@@ -75,17 +81,43 @@ def image_present(image):
     return True
 
 
-def events(container, limit):
-    # 即便上游将口令、私钥、连接串、客户端地址写到任意位置，也不原样透传。
+def _lines(process):
+    # 从管道按块读取，避免超长单行或整个容器的历史常驻内存。只保留分类需要的行首。
+    fd = process.stdout.fileno()
+    prefix = b""
+    while True:
+        require(select.select([fd], [], [], 30)[0], "log_read_failed")
+        data = os.read(fd, 65536)
+        if not data:
+            if prefix:
+                yield prefix
+            break
+        parts = data.split(b"\n")
+        for part in parts[:-1]:
+            yield prefix + part[:65536 - len(prefix)]
+            prefix = b""
+        prefix += parts[-1][:65536 - len(prefix)]
+
+
+def _docker_lines(container, limit):
+    argv = ["docker", "logs", "--timestamps", "--tail", str(limit), container]
     try:
-        p = subprocess.run(["docker", "logs", "--timestamps", "--tail", str(limit), container],
-                           cwd="/", env=ENV, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, timeout=30)
+        with subprocess.Popen(argv, cwd="/", env=ENV, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as p:
+            try:
+                yield from _lines(p)
+                require(p.wait(timeout=30) == 0, "log_read_failed")
+            finally:
+                if p.poll() is None:
+                    p.kill()
     except (OSError, subprocess.TimeoutExpired):
         raise Failure("log_read_failed") from None
-    require(not p.returncode, "log_read_failed")
-    rows = []
-    for entry in p.stdout.decode("utf-8", "replace").splitlines():
+
+
+def events(container, limit):
+    # 即便上游将口令、私钥、连接串、客户端地址写到任意位置，也不原样透传。
+    for raw in _docker_lines(container, limit):
+        entry = raw.decode("utf-8", "replace")
         at, _, text = entry.partition(" ")
         if not re.fullmatch(r"[0-9TZ.:-]{20,35}", at):
             continue
@@ -97,23 +129,52 @@ def events(container, limit):
             ("serving initial configuration", "web_start"), ("migration", "migration"),
             ("shutdown", "shutdown"), ("failed", "service_failure"),
         ] if marker in text.lower()), "redacted")
-        rows.append({"at": at, "level": level, "event": kind})
-    return rows
+        yield {"at": at, "level": level, "event": kind}
 
 
-def service_events(items, tail):
+def _service_stream(name, container, tail):
+    for event in events(container, tail):
+        yield {"service": name, **event}
+
+
+def _merged_events(items, tail):
     # 既有容器的驱动可能不同于当前 daemon 默认值。none 有时会返回空输出，
     # 通过 inspect 先区分禁用和可正常读取但目前没有任何日志的情况。
     for item in items.values():
         driver = ((item.get("HostConfig") or {}).get("LogConfig") or {}).get("Type")
         require(isinstance(driver, str) and driver.strip(), "log_driver_check_failed")
         require(driver.strip().lower() != "none", "log_driver_unsupported")
-    rows = []
-    for name, item in items.items():
-        for row in events(item["Id"], tail):
-            rows.append({"service": name, **row})
-    rows.sort(key=lambda row: row["at"])
-    return rows
+    # 各容器只预读一个事件，按 Docker 时间戳归并。任一读取出错时关闭其他日志管道。
+    with contextlib.ExitStack() as stack:
+        streams = [stack.enter_context(contextlib.closing(_service_stream(name, item["Id"], tail)))
+                   for name, item in items.items()]
+        yield from heapq.merge(*streams, key=lambda row: row["at"])
+
+
+def service_events(items, tail):
+    # 仅展示和单行预检使用条数上限，停机归档不能复用这个上限。
+    return list(_merged_events(items, tail))
+
+
+def archive_events(items, directory):
+    # 原始消息只经过管道。先保留已有脱敏记录，再写全量新事件，失败时不留下半行或截断旧档。
+    archive = directory / "services.jsonl"
+    with tempfile.TemporaryDirectory(dir=directory, prefix=".events-") as temp:
+        pending = os.path.join(temp, "pending")
+        with open(pending, "xb") as out:
+            os.fchmod(out.fileno(), 0o600)
+            if os.path.lexists(archive):
+                fd = os.open(archive, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+                with os.fdopen(fd, "rb") as previous:
+                    require(stat.S_ISREG(os.fstat(fd).st_mode), "log_archive_failed")
+                    shutil.copyfileobj(previous, out, length=65536)
+            with contextlib.closing(_merged_events(items, "all")) as entries:
+                for event in entries:
+                    out.write(json.dumps(event).encode() + b"\n")
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(pending, archive)
+        fsync(directory)
 
 
 class Runtime:
@@ -306,17 +367,8 @@ class Runtime:
         items = self.inventory(networks=True)
         archived = {i["Id"] for i in items.values()}
         if items:
-            entries = service_events(items, 200)
-            directory = self.base / "logs"
             try:
-                fd = os.open(directory / "services.jsonl",
-                             os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-                with os.fdopen(fd, "a") as f:
-                    for event in entries:
-                        f.write(json.dumps(event) + "\n")
-                    f.flush()
-                    os.fsync(f.fileno())
-                fsync(directory)
+                archive_events(items, self.base / "logs")
             except OSError:
                 raise Failure("log_archive_failed") from None
             self.stop(archived)
