@@ -105,6 +105,27 @@ curl http://127.0.0.1:8080/health
 只有依赖、Dockerfile、Compose、迁移、部署脚本变化或最终交付验收时，才运行 `make rebuild` 重建镜像；日常开发保持已有容器运行，避免重复构建。`make up`、`make restart`、`make rebuild`、`make rebuild-backend`、`make rebuild-frontend`、`make check-smoke` 和 `make check-runtime` 都会执行 `make check-running-current`，要求运行容器 image id 与当前本地镜像 tag 一致，不能让旧版本容器继续运行。
 后端 Dockerfile 使用 BuildKit cache mount 缓存 cargo registry 和 release target，依赖不变时后续重建会明显减少重复编译时间。
 
+## 应用商店离线交付
+
+XrayC Panel [2026.12.28 正式发布](https://github.com/suiyuebaobao/XrayC/releases/tag/panel-2026.12.28)。按目标平台下载一个离线安装包、[签名清单](https://suiyuebaobao.github.io/XrayC/2026.12.28/xrayc-panel-manifest.json)、[清单签名](https://suiyuebaobao.github.io/XrayC/2026.12.28/xrayc-panel-manifest.json.sig)与[校验列表](https://suiyuebaobao.github.io/XrayC/2026.12.28/xrayc-panel.sha256)。只在独立核对公钥和验证程序指纹之后执行安装。
+
+- [Linux AMD64 离线包](https://suiyuebaobao.github.io/XrayC/2026.12.28/xrayc-panel-linux-amd64.tar.gz) 约 202 MiB
+- [Linux ARM64 离线包](https://suiyuebaobao.github.io/XrayC/2026.12.28/xrayc-panel-linux-arm64.tar.gz) 约 197 MiB
+
+面板包含 API、Worker、编译后的 Web、Caddy、PostgreSQL 和数据库迁移。默认只绑定宿主环回端口。接入节点仍由管理员单独部署。
+
+服务端要求 Docker Engine 28+（含 docker-init）、Compose 2.20+、Python 3.10+、OpenSSL、GNU tar 和 root。使用可信渠道预置[验证器](https://raw.githubusercontent.com/suiyuebaobao/XrayC/af488c0a08065faada0bcbfba8eef82da8c6a625/scripts/panel/verify.py)及[公钥](https://raw.githubusercontent.com/suiyuebaobao/XrayC/af488c0a08065faada0bcbfba8eef82da8c6a625/deploy/panel-github/release-2026.12.28.pem)。通过独立信任渠道确认验证器 SHA-256 为 `26808b93404cf46508bc764549393fb17c61282d1347d5c0297b1ee45dbee229`，公钥 SPKI 指纹为下方固定值。目标目录必须是未使用的新路径。
+
+```sh
+python3 -I verify.py --require-published --version 2026.12.28 \
+  --source https://suiyuebaobao.github.io/XrayC/2026.12.28/ \
+  --public-key release-2026.12.28.pem \
+  --key-id sha256:42b96e0a5ba389e91f9ca903a065a188231d89559a2ad819082acb1d1f64feb7 \
+  --dest /root/xrayc-verified-2026.12.28
+```
+
+验签通过后，用解包目录内的 `panelctl.py install --instance <名称>` 安装，检查 `status` 确认健康后通过 `claim --output` 一次领取初始凭据。密钥文件不得放入网站目录或公开仓库。
+
 ## 快速部署 / install.sh
 
 运维侧一键部署脚本 `install.sh` 在**目标机本地**运行，菜单或 `--role` 参数从 5 个角色里选一个，把对应组件装起来：
