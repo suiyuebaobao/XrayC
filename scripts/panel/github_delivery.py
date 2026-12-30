@@ -31,6 +31,7 @@ PINS = ROOT / "deploy/panel-github"
 REPO = "suiyuebaobao/XrayC"
 REGISTRY = "ghcr.io/suiyuebaobao/xrayc"
 PAGES = "https://suiyuebaobao.github.io/XrayC"
+DOWNLOADS = "https://suiyuebaobao.github.io/XrayC-Downloads"
 PAGE_LIMIT = 990_000_000
 ARTIFACTS = (MANIFEST, SIGNATURE, CHECKSUMS, *(package_name(a) for a in ARCHES))
 LIGHT = "xrayc-panel-light.pyz"
@@ -53,6 +54,11 @@ def pins(version):
             "invalid_policy")
     require(data["public_key"] == f"release-{version}.pem" and
             sha(Path(__file__).with_name("verify.py")) == data["verifier_sha256"], "unexpected_verifier")
+    # 旧版签名清单仍绑定原地址。下载站只允许同一项目预先批准的根目录。
+    require(data.get("pages_root", PAGES) in (PAGES, DOWNLOADS), "unapproved_pages_root")
+    if data.get("pages_root") == DOWNLOADS:
+        require(re.fullmatch("[0-9a-f]{40}", data.get("source_commit", "")) and
+                "light_bootstrap" in data, "missing_source_pin")
     if "light_bootstrap" in data:
         item = data["light_bootstrap"]
         require(isinstance(item, dict) and isinstance(item.get("version"), str)
@@ -285,7 +291,8 @@ def check_site(folder, version):
         with tempfile.TemporaryDirectory() as tmp:
             verify(Source(str(folder)), PINS / policy["public_key"], version, Path(tmp) / "checked",
                    arch, policy["key_id"], require_published=True)
-        require(doc["artifact_urls"][arch] == f"{PAGES}/{version}/{package_name(arch)}", "wrong_pages_root")
+        expected = f"{policy.get('pages_root', PAGES)}/{version}/{package_name(arch)}"
+        require(doc["artifact_urls"][arch] == expected, "wrong_pages_root")
         require(all(i["repository"] == f"{REGISTRY}/panel-{role}"
                     for role, i in doc["images"][arch].items()), "wrong_registry")
         if "light_bootstrap" in policy:
@@ -311,6 +318,7 @@ def previous_versions(version, release_id):
 def pages(version, release_id, directory):
     """按受审目录重建全部正式版本，拒绝覆盖其它站点及超限发布。"""
     require(not directory.exists(), "output_already_exists")
+    require(pins(version).get("pages_root", PAGES) == PAGES, "wrong_pages_workflow")
     births = previous_versions(version, release_id)
     directory.mkdir()
     for name, release in births.items():

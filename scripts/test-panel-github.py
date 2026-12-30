@@ -68,7 +68,7 @@ class Delivery(unittest.TestCase):
         def fill(_identity, _version, directory):
             directory.mkdir(parents=True)
             (directory / "oversized").write_bytes(b"123")
-        with patch.object(delivery, "PAGE_LIMIT", 2), patch.object(delivery, "pins"), \
+        with patch.object(delivery, "PAGE_LIMIT", 2), \
                 patch.object(delivery, "check_site"), patch.object(delivery, "fetch", side_effect=fill), \
                 patch.object(delivery, "previous_versions", return_value={VERSION: "1"}):
             with self.assertRaisesRegex(Reject, "site_too_large"):
@@ -105,6 +105,23 @@ class Delivery(unittest.TestCase):
                     with self.assertRaisesRegex(Reject, "wrong_asset_set"):
                         delivery.fetch("21", v, dest)
                     self.assertFalse(dest.exists())
+
+    def test_delivery_origin_is_pinned_per_release(self):
+        self.assertEqual(delivery.pins(VERSION).get("pages_root", delivery.PAGES), delivery.PAGES)
+        path = self.root / (NEW + ".json")
+        policy = json.loads(path.read_bytes())
+        for bad in (None, delivery.DOWNLOADS + "/extra", "https://example.test"):
+            path.write_text(json.dumps(dict(policy, pages_root=bad)))
+            with self.assertRaisesRegex(Reject, "unapproved_pages_root"):
+                delivery.pins(NEW)
+        policy["pages_root"] = delivery.DOWNLOADS
+        path.write_text(json.dumps(policy))
+        with self.assertRaisesRegex(Reject, "missing_source_pin"):
+            delivery.pins(NEW)
+        path.write_text(json.dumps(dict(policy, source_commit="1" * 40)))
+        self.assertEqual(delivery.pins(NEW)["pages_root"], delivery.DOWNLOADS)
+        with self.assertRaisesRegex(Reject, "wrong_pages_workflow"):
+            delivery.pages(NEW, "1", self.root / "blocked")
 
     def test_invalid_light_policy(self):
         path = self.root / (NEW + ".json")
