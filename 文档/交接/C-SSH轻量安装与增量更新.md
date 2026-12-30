@@ -1,6 +1,6 @@
 # C-SSH 轻量安装与增量更新
 
-**已发布。** 面板 `2026.12.29`，引导程序 `1.0.0`。见[七份直达下载和正式信任材料](./C-SSH应用商店正式发布交接.md)。旧版 `2026.12.28` 可以直接升级。安装旧版本本身请沿用完整包。C-SSH 保留原有实例名、根目录和凭据，独立接入本次入口。
+**2026.12.30 已发布。** 商店需新增精确来源 `https://suiyuebaobao.github.io/XrayC-Downloads/2026.12.30/`，继续信任原版 `2026.12.29` 的独立公钥、验证器与引导程序 `1.0.0`。两版旧 URL 均保留。下载文件及指纹以[正式发布交接](./C-SSH应用商店正式发布交接.md)为准。本页只处理面板，接入程序按独立流程操作。
 
 ## 1. 商店如何选择
 
@@ -15,7 +15,7 @@
 
 ## 2. 独立信任与引导程序
 
-[引导程序 1.0.0](https://suiyuebaobao.github.io/XrayC/2026.12.29/xrayc-panel-light.pyz) 适用于 Linux AMD64 和 ARM64，18,100 字节，SHA-256 为 `fb2f7b90f7843c7667d2574c25c0ffafb9c3a25b7db9f6e4bc779f45100c5228`。下载后核对独立固定的摘要及已验签清单内的 `light_bootstrap`。另有[校验文件](https://suiyuebaobao.github.io/XrayC/2026.12.29/xrayc-panel-light.sha256)供传输检查。发行方可用 `make panel-light PANEL_VERSION=1.0.0` 生成，分发时只使用此版本受信的实际字节。
+[引导程序 1.0.0](https://suiyuebaobao.github.io/XrayC-Downloads/2026.12.30/xrayc-panel-light.pyz) 适用于 Linux AMD64 和 ARM64，18,100 字节，SHA-256 为 `fb2f7b90f7843c7667d2574c25c0ffafb9c3a25b7db9f6e4bc779f45100c5228`。下载后核对独立固定的摘要及已验签清单内的 `light_bootstrap`。另有[校验文件](https://suiyuebaobao.github.io/XrayC-Downloads/2026.12.30/xrayc-panel-light.sha256)供传输检查。发行方可用 `make panel-light PANEL_VERSION=1.0.0` 生成，分发时只使用此版本受信的实际字节。
 
 - 商店应在独立信任渠道固定实际分发的引导程序摘要、正式公钥、SPKI 指纹、目标版本和 HTTPS 版本目录。在目标主机执行前核对引导程序摘要，禁止从待安装包中提取程序或信任材料作为验签依据。
 - `.pyz` 仅含入口、原版 `verify.py` 和轻量传输、缓存模块。强制使用正式版本、固定公钥指纹和 `publication=published`，拒绝候选。原版验签器和已发布版本的信任材料保持不变。
@@ -27,8 +27,8 @@
 以下是受控 Linux 主机上的 Bash 示例。由商店传入已固定的 `BOOT`、`PUB`、`KEY_ID`、`VERSION`、`SOURCE` 和实例名 `INSTANCE`。`SOURCE` 是该版本的 HTTPS 目录。以下操作按实际场景选用。
 
 ```bash
-VERSION=2026.12.29
-SOURCE=https://suiyuebaobao.github.io/XrayC/2026.12.29/
+VERSION=2026.12.30
+SOURCE=https://suiyuebaobao.github.io/XrayC-Downloads/2026.12.30/
 KEY_ID=sha256:42b96e0a5ba389e91f9ca903a065a188231d89559a2ad819082acb1d1f64feb7
 # BOOT、PUB 是未经其他用户写入的独立受信文件，INSTANCE 是选定实例
 printf '%s  %s\n' 'fb2f7b90f7843c7667d2574c25c0ffafb9c3a25b7db9f6e4bc779f45100c5228' "$BOOT" | sha256sum --check - || exit 1
@@ -61,7 +61,9 @@ python3 -I -B "$BOOT" install --mode full --source "$OFFLINE" \
 
 ## 4. 缓存、验证和恢复
 
+从 2026.12.29 首次升级时会安装新的数据库迁移和实例级运维密钥。API、Worker 应只读挂载同一文件，后续同版安装不轮换密钥。冷备和独立数据库备份的差异见[运维说明](../运维手册/告警与运维密钥.md)。
+
 1. 按当前实例、该实例保留的其他版本、显式 `--seed /绝对路径/images.tar`、本地 Docker 的顺序查找层。不遍历其他实例。Linux root 有本地 Docker socket 时默认复用匹配的镜像，可用 `--no-docker-cache` 关闭。不会执行镜像拉取或清理。每一层都须符合新签名清单中的大小和摘要。
 2. 只向清单内同源、同版本、同架构的完整压缩包请求缺失的字节区间。要求 `206` 和精确的 `Content-Range`，拒绝重定向、二次压缩、错位及整包响应。下载层独立解码并核对摘要。清单签名保护控制文件和索引，重组后再校验完整 `images.tar`。原整包模式继续校验整个压缩包。
 3. 无索引返回 `light_index_unavailable`，超预算返回 `download_limit_exceeded`。区间不受支持、截断、摘要不符或缓存路径不安全均停止，不自动下载整包。传输或校验失败不会调用 `panelctl`。重试可复用已有归档；尚未重组成归档的临时片段不会跨进程保留。
-4. 下载和校验不要求停机。实际升级仍由既有控制器在维护窗口完成日志归档、冷备、迁移和健康检查。`upgrade_rolled_back` 须核对 `rolled_back=true` 和原版本，`recovery_required` 须先按事务记录恢复。保留业务库、凭据、旧版目录、备份和日志。具体边界见[双架构实测](../测试/2026-12-28-轻量正式来源验收.md)。
+4. 下载和校验不要求停机。实际升级仍由既有控制器在维护窗口完成日志归档、冷备、迁移和健康检查。`upgrade_rolled_back` 须核对 `rolled_back=true` 和原版本，`recovery_required` 须先按事务记录恢复。保留业务库、凭据、旧版目录、备份和日志。具体边界见[双架构实测](../测试/2026-12-30-正式下载源双架构验收.md)。
