@@ -1,0 +1,33 @@
+/* 入口卡片和表格样式 */
+.entry-summary,
+.entry-card {
+  margin-bottom: 16px;
+}
+
+.entry-summary span,
+.stacked small,
+.muted-text {
+  color: #6b7280;
+}
+
+.entry-summary strong {
+  display: block;
+  margin-top: 8px;
+  font-size: 28px;
+}
+
+.stacked {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.card-header {
+  align-items: center;
+  display: flex;
+  justify-content: space-between;
+}
+
+.entry-field {
+  width: 100%;
+}

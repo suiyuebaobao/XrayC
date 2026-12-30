@@ -1,7 +1,7 @@
 // 快速配置必须保留原草稿、已有授权和并发新增成员，且不改订阅/套餐基本数据。
 import { describe, expect, it, vi } from 'vitest';
 import { apiClient, type AccessEntryExitBindingSummary, type LineGroupSummary, type PlanInfo } from '@/services/api';
-import { addGroupMembers, addPlanGroups, mergedPlanAuthorization, saveBindings, withAddedExits, type BindingDraft } from './operations';
+import { saveGroupMembers, savePlanGroups, planDraft, mergedMembers, mergedPlanAuthorization, saveBindings, withAddedExits, type BindingDraft } from './operations';
 import { isNodeLocalResource } from '@/views/shared/exitOwnership';
 import { normalizeAccessEntry, normalizeAccessEntryExitBinding } from '@/services/api/normalizers/routing';
 
@@ -31,11 +31,11 @@ describe('quick setup draft and ownership', () => {
   });
 });
 
-describe('quick setup append operations', () => {
+describe('quick setup membership changes', () => {
   it('merges latest group members added by another administrator before replacing', async () => {
     const api = mockApi();
     api.getControlPlane.mockResolvedValue({ lineGroups: [{ id: 'group', bindingNodeIds: ['old', 'other-admin'] } as LineGroupSummary] });
-    await addGroupMembers('group', ['old', 'new'], asApi(api));
+    await saveGroupMembers('group', { initial: ['old'], selected: ['old', 'new'] }, asApi(api));
     expect(api.getControlPlane).toHaveBeenCalledOnce();
     expect(api.replaceLineGroupBindingNodes).toHaveBeenCalledWith('group', ['old', 'other-admin', 'new']);
   });
@@ -44,7 +44,7 @@ describe('quick setup append operations', () => {
     api.getAdminPlans.mockResolvedValue([{ id: 'plan', lineGroups: [
       { lineGroupId: 'old', billingMultiplier: 1.75 }, { lineGroupId: 'other-admin', billingMultiplier: 2.5 },
     ], defaultLineGroupId: 'other-admin', trafficLimitBytes: 12345, priceCents: 999 } as PlanInfo]);
-    await addPlanGroups('plan', ['old', 'new'], 'new', asApi(api));
+    await savePlanGroups('plan', planDraft({ lineGroups: [{ lineGroupId: 'old', billingMultiplier: 1 }], defaultLineGroupId: 'old' }, ['new']), asApi(api));
     expect(api.replacePlanLineGroups).toHaveBeenCalledWith('plan', [
       { lineGroupId: 'old', billingMultiplier: 1.75 }, { lineGroupId: 'other-admin', billingMultiplier: 2.5 },
       { lineGroupId: 'new', billingMultiplier: 1 },
@@ -52,13 +52,13 @@ describe('quick setup append operations', () => {
     expect(api.updateAdminPlan).not.toHaveBeenCalled();
   });
   it('selects a valid default only when there is no existing valid default', () => {
-    expect(mergedPlanAuthorization({ lineGroups: [], defaultLineGroupId: '' }, ['new'], 'missing')).toEqual({
+    expect(mergedPlanAuthorization({ lineGroups: [], defaultLineGroupId: '' }, { ...planDraft(undefined, ['new']), defaultId: 'missing' })).toEqual({
       groups: [{ lineGroupId: 'new', billingMultiplier: 1 }], defaultId: 'new',
     });
   });
   it('does not replace a missing group or failed latest read', async () => {
     const api = mockApi(); api.getControlPlane.mockResolvedValue({ lineGroups: [] });
-    await expect(addGroupMembers('gone', ['new'], asApi(api))).rejects.toThrow('分组已不存在');
+    await expect(saveGroupMembers('gone', { initial: [], selected: ['new'] }, asApi(api))).rejects.toThrow('分组已不存在');
     expect(api.replaceLineGroupBindingNodes).not.toHaveBeenCalled();
   });
 });
@@ -105,5 +105,45 @@ describe('quick setup real binding API coordination', () => {
     expect(await saveBindings(multiple, asApi(api))).toEqual(['first', 'second']);
     expect(api.createAccessEntryExitBinding).toHaveBeenCalledTimes(3);
     expect(api.createAccessEntryExitBinding.mock.calls.filter((call) => call[1].exit_endpoint_id === 'a')).toHaveLength(1);
+  });
+});
+
+describe('apply member and multiplier edits against the latest read', () => {
+  it('only removes previously checked members the administrator explicitly unselected', () => {
+    expect(mergedMembers(['removed', 'added-by-another'], {
+      initial: ['removed', 'gone-already'], selected: ['gone-already', 'new'],
+    })).toEqual(['added-by-another', 'new']);
+  });
+
+  it('removes revoked groups, changes rates and preserves concurrently added authorizations', async () => {
+    const api = mockApi();
+    const original = {
+      id: 'a', defaultLineGroupId: 'old', lineGroups: [
+        { lineGroupId: 'old', billingMultiplier: 1 }, { lineGroupId: 'edit', billingMultiplier: 2 },
+      ],
+    };
+    api.getAdminPlans.mockResolvedValue([{ ...original, lineGroups: [...original.lineGroups, { lineGroupId: 'later', billingMultiplier: 1.25 }] }]);
+    const draft = planDraft(original, ['new']);
+    draft.selected = ['edit', 'new'];
+    draft.rates.edit = 1.3;
+    draft.defaultId = 'edit';
+    await savePlanGroups('a', draft, asApi(api));
+    expect(api.replacePlanLineGroups).toHaveBeenCalledWith('a', [
+      { lineGroupId: 'edit', billingMultiplier: 1.3 },
+      { lineGroupId: 'later', billingMultiplier: 1.25 },
+      { lineGroupId: 'new', billingMultiplier: 1 },
+    ], 'edit');
+  });
+
+  it('allows empty group membership and revoking all plan groups', () => {
+    expect(mergedMembers(['one'], { initial: ['one'], selected: [] })).toEqual([]);
+    const old = { defaultLineGroupId: 'one', lineGroups: [{ lineGroupId: 'one', billingMultiplier: 1 }] };
+    expect(mergedPlanAuthorization(old, { ...planDraft(old), selected: [] })).toEqual({ groups: [], defaultId: '' });
+  });
+
+  it.each([0, -1, 0.09, Number.NaN, undefined])('rejects an invalid multiplier %s', (rate) => {
+    const draft = planDraft(undefined, ['group']);
+    draft.rates.group = rate;
+    expect(() => mergedPlanAuthorization({ lineGroups: [], defaultLineGroupId: '' }, draft)).toThrow('计费倍率');
   });
 });

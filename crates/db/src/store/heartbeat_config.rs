@@ -54,6 +54,7 @@ impl PgStore {
         reported_node_id: Option<Uuid>,
         applied_hash: Option<&str>,
     ) -> Result<(Value, Option<Uuid>), DbError> {
+        let requested = Instant::now();
         // 生成开始时间作为设置版本界线，晚于该时刻的变更必须触发下一轮重建。
         let build_started_at = sqlx::query_scalar::<_, DateTime<Utc>>("SELECT clock_timestamp()")
             .fetch_one(&self.pool)
@@ -78,8 +79,9 @@ impl PgStore {
         } else {
             None
         };
-        self.sync_assignments_for_active_users().await?;
-        let data = self.load_store_data().await?;
+        self.sync_assignments_for_active_users(requested, block_unhealthy_lines)
+            .await?;
+        let data = self.load_heartbeat_data().await?;
         let node_id = selected_node_id(&data, reported_node_id);
         let response =
             heartbeat_json_with_probe_policy(&data, node_id, applied_hash, block_unhealthy_lines);

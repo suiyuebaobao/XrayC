@@ -77,13 +77,12 @@ pub(crate) async fn authenticated_agent_node(
     pg: &PgStore,
     headers: &HeaderMap,
     payload: &serde_json::Value,
-) -> Result<Uuid, Response> {
-    let reported_node_id =
-        parse_required_agent_node_id_from_payload(payload).map_err(|response| *response)?;
+) -> Result<Uuid, Box<Response>> {
+    let reported_node_id = parse_required_agent_node_id_from_payload(payload)?;
     match require_agent_token(pg, Some(reported_node_id), headers).await {
         Ok(true) => Ok(reported_node_id),
-        Ok(false) => Err(unauthorized().into_response()),
-        Err(err) => Err(internal_error(err).into_response()),
+        Ok(false) => Err(Box::new(unauthorized().into_response())),
+        Err(err) => Err(Box::new(internal_error(err).into_response())),
     }
 }
 

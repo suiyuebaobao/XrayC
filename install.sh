@@ -18,6 +18,7 @@ ROLE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --role) ROLE="$2"; shift 2;;
+    --ops-key-file) export XRAYC_INSTALL_OPS_KEY_FILE="$2"; shift 2;;
     --domain) export PANEL_DOMAIN="$2"; shift 2;;
     --registry) export XRAYC_REGISTRY="$2"; shift 2;;
     --registry-domain) export REGISTRY_DOMAIN="$2"; shift 2;;

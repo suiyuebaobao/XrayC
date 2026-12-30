@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use tracing::warn;
 use xrayc_core::host_metrics::{
-    cpu_pct_milli, parse_proc_meminfo, parse_proc_stat, statvfs_usage, ProcStatSample,
+    cpu_pct_milli, read_cpu, read_memory, statvfs_usage, ProcStatSample,
 };
 
 use crate::client::NodeMetricsReport;
@@ -34,16 +34,8 @@ impl NodeMetricsState {
     /// 无论本轮成败,只要当前样本解析成功就更新 prev_cpu,保证下一轮能算差。
     /// 内存:读 /proc/meminfo 解析 used/total。磁盘:对 host 挂载点跑 statvfs。
     pub(super) fn collect(&mut self, settings: &AgentSettings) -> Option<NodeMetricsReport> {
-        // —— CPU:解析当前 /proc/stat 样本,失败软失败 —— //
-        let stat_text = match std::fs::read_to_string("/proc/stat") {
-            Ok(text) => text,
-            Err(error) => {
-                warn!(%error, "读取 /proc/stat 失败,跳过本轮节点指标采集");
-                return None;
-            }
-        };
-        let Some(cur_cpu) = parse_proc_stat(&stat_text) else {
-            warn!("解析 /proc/stat 失败,跳过本轮节点指标采集");
+        let Some(cur_cpu) = read_cpu() else {
+            warn!("读取宿主 CPU 失败，跳过本轮节点指标采集");
             return None;
         };
         // 首采无上次基线则 CPU 读 0(无 delta);有基线则算占用千分比。无论如何都更新基线。
@@ -53,15 +45,7 @@ impl NodeMetricsState {
             .unwrap_or(0);
         self.prev_cpu = Some(cur_cpu);
 
-        // —— 内存:解析 /proc/meminfo,失败软失败 —— //
-        let meminfo_text = match std::fs::read_to_string("/proc/meminfo") {
-            Ok(text) => text,
-            Err(error) => {
-                warn!(%error, "读取 /proc/meminfo 失败,跳过本轮节点指标采集");
-                return None;
-            }
-        };
-        let (mem_used_bytes, mem_total_bytes) = parse_proc_meminfo(&meminfo_text);
+        let (mem_used_bytes, mem_total_bytes) = read_memory().unwrap_or_default();
         if mem_total_bytes == 0 {
             warn!("解析 /proc/meminfo 得到内存总量 0,跳过本轮节点指标采集");
             return None;

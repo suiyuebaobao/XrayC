@@ -94,7 +94,11 @@ pub(crate) fn to_u64(value: i64) -> u64 {
 }
 
 pub(crate) fn to_traffic_limit(value: i64) -> u64 {
-    if value == -1 { u64::MAX } else { to_u64(value) }
+    if value == -1 {
+        u64::MAX
+    } else {
+        to_u64(value)
+    }
 }
 
 pub(crate) fn to_i64(value: u64) -> i64 {

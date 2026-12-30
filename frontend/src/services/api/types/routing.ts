@@ -97,6 +97,8 @@ export type AccessEntryPayload = {
 };
 
 export type AccessEntryExitBindingSummary = {
+  nodeProbeStatus?: string;
+  probeBlocked?: boolean;
   id: string;
   accessEntryId: string;
   accessEntryName: string;

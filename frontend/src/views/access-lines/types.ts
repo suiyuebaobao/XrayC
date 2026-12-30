@@ -4,6 +4,7 @@
 // 文件只描述前端视图结构，不请求接口、不修改共享 API 类型。
 import type {
   AccessLine,
+  AccessEntrySummary,
   AccessNodeSummary,
   DeploymentTask,
   ThirdPartyExitEndpointOutboundType,
@@ -11,6 +12,7 @@ import type {
 
 export type RelayNodeView = AccessNodeSummary & {
   lines: AccessLine[];
+  entries?: AccessEntrySummary[];
   boundLineNames: string[];
   onlineUsers: number | null;
   activeConnections: number | null;

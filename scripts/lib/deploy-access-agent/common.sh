@@ -27,6 +27,7 @@ Optional environment variables:
   XRAYC_XRAY_API_LISTEN_HOST    Stats API listen host, default: 127.0.0.1.
   XRAYC_XRAY_API_LISTEN_PORT    Stats API listen port, default: derived from server or 10085.
   XRAYC_HEARTBEAT_INTERVAL_SECONDS  Default: 30.
+  AGENT_SELF_CHECK_INTERVAL_SECONDS  Default: 300, minimum: 30.
   XRAYC_TRAFFIC_INTERVAL_SECONDS    Default: 60.
   XRAYC_SESSION_IDLE_SECONDS        Session idle window, default: 180.
   XRAYC_EXPECTED_LISTEN_PORTS   Space-separated inbound ports that must be listening.

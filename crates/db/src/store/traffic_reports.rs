@@ -22,6 +22,23 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 impl PgStore {
+    /// 预检整批快照的线路归属和用户，按输入次序标记已失效项。实际计费时仍独立核验。
+    pub async fn preflight_traffic_reports(
+        &self,
+        node: Uuid,
+        reports: &[TrafficReport],
+    ) -> Result<Vec<bool>, DbError> {
+        let (lines, keys): (Vec<_>, Vec<_>) = reports
+            .iter()
+            .map(|r| (r.access_line_id, r.xray_user_key.as_str()))
+            .unzip();
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM access_lines l WHERE l.id=r.line AND l.access_node_id=$1)
+             AND EXISTS(SELECT 1 FROM users u WHERE u.xray_user_key=r.user_key)
+             FROM unnest($2::uuid[], $3::text[]) WITH ORDINALITY r(line,user_key,pos) ORDER BY r.pos")
+             .bind(node).bind(lines).bind(keys).fetch_all(&self.pool).await?)
+    }
+
     pub async fn apply_report(
         &self,
         report: TrafficReport,

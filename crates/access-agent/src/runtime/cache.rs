@@ -2,10 +2,8 @@
 //! 缓存保存最近一次成功应用的控制面配置，进程重启后可恢复内存态
 //! 并继续回报已应用版本，避免短暂离线导致旧配置丢失。
 
+use sha2::{Digest, Sha256};
 use std::fs;
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
@@ -15,13 +13,16 @@ use xrayc_xray_config::AccessConfig;
 use crate::config::AgentSettings;
 
 use super::apply::validate_runtime_config;
-use super::utils::candidate_config_path;
+use super::commit_files::{read_optional, write_private};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct ActiveConfigCache {
     pub(super) node_id: String,
     pub(super) config_version: Option<String>,
     pub(super) config: Option<AccessConfig>,
+    // 旧缓存无该字段，仍使用旧格式兼容检查。新缓存可发现启动时文件与回执不符。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) runtime_digest: Option<String>,
 }
 
 /// 控制面版本只标识逻辑配置，不包含本地编译器和核心的版本。
@@ -30,8 +31,15 @@ pub(super) async fn startup_config_version(
     settings: &AgentSettings,
     cache: Option<&ActiveConfigCache>,
 ) -> Option<String> {
-    let version = cache?.config_version.as_ref()?;
+    let cache = cache?;
+    let version = cache.config_version.as_ref()?;
     let rendered = fs::read_to_string(&settings.xray_config_path).ok()?;
+    if let Some(expected) = &cache.runtime_digest {
+        if *expected != hex::encode(Sha256::digest(rendered.as_bytes())) {
+            warn!("cached Xray configuration differs from disk, requesting refresh");
+            return None;
+        }
+    }
     let config: serde_json::Value = serde_json::from_str(&rendered).ok()?;
     let legacy = config["outbounds"].as_array()?.iter().any(|outbound| {
         let settings = &outbound["settings"];
@@ -55,11 +63,9 @@ pub(super) async fn startup_config_version(
 pub(super) fn load_active_config_cache(
     settings: &AgentSettings,
 ) -> anyhow::Result<Option<ActiveConfigCache>> {
-    let path = active_config_cache_path(settings);
-    let contents = match fs::read_to_string(&path) {
-        Ok(contents) => contents,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error).with_context(|| format!("read {:?}", path)),
+    let path = &settings.agent_state_path;
+    let Some(contents) = read_optional(path)? else {
+        return Ok(None);
     };
     let cache = serde_json::from_str::<ActiveConfigCache>(&contents)
         .with_context(|| format!("parse {:?}", path))?;
@@ -78,56 +84,30 @@ pub(super) fn load_active_config_cache(
     Ok(Some(cache))
 }
 
+pub(super) fn write_active_config_cache(
+    settings: &AgentSettings,
+    version: Option<String>,
+    config: Option<AccessConfig>,
+    rendered: Option<&str>,
+) -> anyhow::Result<()> {
+    let cache = ActiveConfigCache {
+        node_id: settings.node_id.clone(),
+        config_version: version,
+        config,
+        runtime_digest: rendered.map(|value| hex::encode(Sha256::digest(value.as_bytes()))),
+    };
+    write_private(
+        &settings.agent_state_path,
+        &serde_json::to_vec_pretty(&cache)?,
+    )
+    .context("persist active configuration cache")
+}
+
+#[cfg(test)]
 pub(super) fn persist_active_config_cache(
     settings: &AgentSettings,
     config_version: Option<String>,
     config: Option<AccessConfig>,
 ) {
-    let cache = ActiveConfigCache {
-        node_id: settings.node_id.clone(),
-        config_version,
-        config,
-    };
-    if let Err(error) = write_active_config_cache(settings, &cache) {
-        warn!(%error, "active config cache persist failed");
-    }
-}
-
-fn write_active_config_cache(
-    settings: &AgentSettings,
-    cache: &ActiveConfigCache,
-) -> anyhow::Result<()> {
-    let path = active_config_cache_path(settings);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("create {:?}", parent))?;
-    }
-
-    let candidate = candidate_config_path(&path);
-    let rendered = serde_json::to_vec_pretty(cache)?;
-    fs::write(&candidate, rendered).with_context(|| format!("write {:?}", candidate))?;
-    set_private_file_permissions(&candidate)?;
-    fs::rename(&candidate, &path).or_else(|_| {
-        fs::copy(&candidate, &path)?;
-        fs::remove_file(&candidate)
-    })?;
-    set_private_file_permissions(&path)?;
-    Ok(())
-}
-
-fn active_config_cache_path(settings: &AgentSettings) -> PathBuf {
-    settings.agent_state_path.clone()
-}
-
-fn set_private_file_permissions(path: &Path) -> anyhow::Result<()> {
-    #[cfg(unix)]
-    {
-        let mut permissions = fs::metadata(path)?.permissions();
-        permissions.set_mode(0o600);
-        fs::set_permissions(path, permissions)?;
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-    }
-    Ok(())
+    write_active_config_cache(settings, config_version, config, None).expect("write test cache");
 }

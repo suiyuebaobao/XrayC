@@ -424,6 +424,8 @@ pub struct ProbesReportResponse {
 #[serde(rename_all = "snake_case")]
 pub struct ConfigResultRequest {
     pub node_id: String,
+    // 恢复记录本身已损坏时无法取得版本，不能编造一个过期的配置版本号。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub config_version: String,
     pub success: bool,
     pub message: Option<String>,

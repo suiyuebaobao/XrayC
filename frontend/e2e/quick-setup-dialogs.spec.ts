@@ -50,6 +50,15 @@ async function uiFixtures(page: Page, baseURL: string | undefined) {
       if (method === 'POST' && path === '/api/admin/exit-endpoints') {
         const endpoint = { ...body, id: `ui-exit-new-${++serial}`, exit_resource_enabled: true }; exits.push(endpoint); await reply({ id: endpoint.id }); return;
       }
+      if (method === 'POST' && path === '/api/admin/exit-endpoints/batch') {
+        const endpoint_ids: string[] = [], resource_ids: string[] = [];
+        for (const item of body.items) {
+          const resource = { ...item, id: 'ui-resource-batch-' + (++serial), name: item.resource_name };
+          const endpoint = { ...item, id: 'ui-exit-batch-' + serial, exit_resource_id: resource.id, name: resource.name, exit_resource_enabled: true };
+          resources.push(resource); exits.push(endpoint); resource_ids.push(resource.id); endpoint_ids.push(endpoint.id);
+        }
+        await reply({ created_count: endpoint_ids.length, endpoint_ids, resource_ids }); return;
+      }
       const entryBinding = path.match(/^\/api\/admin\/access-entries\/([^/]+)\/exit-bindings$/);
       if (method === 'POST' && entryBinding) {
         const binding = { ...body, id: `ui-binding-new-${++serial}`, access_entry_id: entryBinding[1] }; bindings.push(binding); await reply({ id: binding.id }); return;
@@ -166,7 +175,10 @@ test.describe('简易模式弹窗：仅前端 mock API 契约（非真实后端�
     const fixture = await uiFixtures(page, baseURL); await page.getByTestId('quick-task-line').click();
     await page.getByRole('radio', { name: '修改绑定', exact: true }).locator('xpath=ancestor::label[1]').click();
     await choose(page, page.getByTestId('quick-binding-target'), 'UI 原有綁定');
-    await page.getByTestId('quick-inline-exit').click(); await page.keyboard.press('Escape');
+    await page.getByTestId('quick-inline-exit').click();
+    await expect(page.getByRole('dialog', { name: '新增统一出口', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(1);
     await expect(page.getByRole('radio', { name: '修改绑定', exact: true })).toBeChecked();
     await expect(page.getByTestId('quick-binding-target')).toContainText('UI 原有綁定');
     await expect(page.getByTestId('quick-line-entry').locator('input[role="combobox"]')).toBeDisabled();
@@ -209,17 +221,70 @@ test.describe('简易模式弹窗：仅前端 mock API 契约（非真实后端�
     for (const task of ['node', 'entry', 'exit', 'group', 'plan']) {
       await page.getByTestId(`quick-task-${task}`).click(); await expect(page.getByRole('dialog')).toBeVisible(); await noHorizontalOverflow(page);
       if (task === 'entry' || task === 'exit' || task === 'plan') {
-        await page.getByTestId(`quick-${task}-new`).click(); await expect(page.getByRole('dialog').last()).toBeVisible(); await noHorizontalOverflow(page);
-        await page.keyboard.press('Escape'); await expect(page.getByTestId('quick-task-dialog')).toBeVisible(); await noHorizontalOverflow(page);
+        await page.getByTestId(`quick-${task}-new`).click(); await expect(page.getByRole('dialog')).toHaveCount(2); await expect(page.getByRole('dialog').last()).toBeVisible(); await noHorizontalOverflow(page);
+        await page.keyboard.press('Escape'); await expect(page.getByRole('dialog')).toHaveCount(1); await expect(page.getByTestId('quick-task-dialog')).toBeVisible(); await noHorizontalOverflow(page);
       }
       await page.keyboard.press('Escape'); await expect(page.getByRole('dialog')).toHaveCount(0);
     }
     await lineDraft(page); await noHorizontalOverflow(page);
     for (const child of ['entry', 'exit']) {
-      await page.getByTestId(`quick-inline-${child}`).click(); await expect(page.getByRole('dialog').last()).toBeVisible(); await noHorizontalOverflow(page);
-      await page.keyboard.press('Escape'); await expectDraft(page); await noHorizontalOverflow(page);
+      await page.getByTestId(`quick-inline-${child}`).click(); await expect(page.getByRole('dialog')).toHaveCount(2); await expect(page.getByRole('dialog').last()).toBeVisible(); await noHorizontalOverflow(page);
+      await page.keyboard.press('Escape'); await expect(page.getByRole('dialog')).toHaveCount(1); await expectDraft(page); await noHorizontalOverflow(page);
     }
     await page.keyboard.press('Escape'); await expect(page.getByRole('dialog')).toHaveCount(0); await noHorizontalOverflow(page);
     expect(fixture.writes).toEqual([]); expect(fixture.unexpected).toEqual([]); expect(fixture.errors).toEqual([]);
   });
+});
+
+test('批量勾选保存后带回所有新增出口，保留已有草稿，手机无横溢', async ({ page, baseURL }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const fixture = await uiFixtures(page, baseURL);
+  await lineDraft(page);
+  await page.getByTestId('quick-inline-exit').click();
+  const dialog = page.getByRole('dialog', { name: '新增统一出口', exact: true });
+  await field(dialog, '粘贴分享链接').locator('textarea').fill(`proxies:
+  - {name: a, type: socks5, server: 192.0.2.60, port: 3128}
+  - {name: b, type: http, server: 192.0.2.61, port: 3128}
+  - {name: c, type: socks5, server: 192.0.2.62, port: 1080}`);
+  await expect(page.getByTestId('exit-batch-save')).toContainText('已选 3 条');
+  await page.getByTestId('exit-batch-row-1').locator('.el-checkbox').click();
+  await page.getByLabel('第 1 条名称', { exact: true }).fill('UI-one');
+  await page.getByLabel('第 1 条地区', { exact: true }).fill('jp');
+  await field(dialog, '统一填入供应商名称').locator('input').fill('UI');
+  await expect(page.getByTestId('exit-batch-save')).toContainText('已选 2 条');
+  await noHorizontalOverflow(page);
+  await page.getByTestId('exit-batch-save').click();
+  await expect(dialog).toBeHidden();
+  await expectDraft(page);
+  for (const id of [1, 2]) await expect(page.getByTestId(`quick-exit-option-ui-exit-batch-${id}`).locator('input')).toBeChecked();
+  expect(fixture.writes).toHaveLength(1);
+  expect(fixture.writes[0].body.items).toMatchObject([
+    { resource_name: 'UI-one', region_code: 'JP', provider_name: 'UI' }, { resource_name: 'c', provider_name: 'UI' },
+  ]);
+});
+
+test('断链提示预选，授权倍率可改，取消原分组成员生效', async ({ page, baseURL }) => {
+  const fixture = await uiFixtures(page, baseURL);
+  await page.getByTestId('quick-fix-plan').click();
+  const group = page.locator('.quick-options input[value="ui-group"]');
+  await expect(group).toBeChecked();
+  const rate = page.getByRole('spinbutton', { name: /计费倍率/ });
+  await rate.fill('1.5');
+  await rate.blur();
+  await page.getByTestId('quick-save-plan').click();
+  await page.getByTestId('quick-finish').click();
+  expect(fixture.plans[0].line_groups).toEqual([{ line_group_id: 'ui-group', billing_multiplier: 1.5 }]);
+  await expect(page.getByTestId('quick-fix-plan')).toHaveCount(0);
+  await page.getByTestId('quick-task-group').click();
+  const member = page.locator('.quick-options input[value="ui-binding-old"]');
+  await expect(member).toBeChecked();
+  await member.locator('..').click();
+  await page.getByTestId('quick-save-group').click();
+  await page.getByTestId('quick-finish').click();
+  expect(fixture.groups[0].binding_node_ids).toEqual([]);
+  await page.getByTestId('quick-fix-group').click();
+  await expect(member).toBeChecked();
+  await page.getByTestId('quick-cancel-task').click();
+  expect(fixture.groups[0].binding_node_ids).toEqual([]);
+  expect(fixture.unexpected).toEqual([]); expect(fixture.errors).toEqual([]);
 });

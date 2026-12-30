@@ -112,6 +112,7 @@ def swap_data(base, archive):
 
 
 def backup(runtime, running):
+    runtime.validate_data()
     if running:
         runtime.stop()
     try:
@@ -153,6 +154,7 @@ def transition(runtime, target, running, archive=None):
                 "upgrade_version_required")
         require(int(target.rel["migration_version"]) >= int(runtime.rel["migration_version"]),
                 "older_migration_rejected")
+        target.upgrade_key(runtime)
     target.images()
     runtime.images()
     txpath = base / "transaction.json"
@@ -168,6 +170,8 @@ def transition(runtime, target, running, archive=None):
         runtime.down(archived)
         if archive:
             swap_data(base, archive)
+        else:
+            target.upgrade_key(runtime, create=True)
         target.up()
         if not running:
             target.stop()

@@ -21,13 +21,42 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
+/// 无效或为零的池配置不应导致空连接池和无限等待。
+fn pool_setting(name: &str, fallback: u32) -> u32 {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(fallback)
+}
+
 impl PgStore {
     pub async fn connect(database_url: &str) -> Result<Self, DbError> {
+        Self::connect_with_limit(database_url, pool_setting("DATABASE_MAX_CONNECTIONS", 25)).await
+    }
+
+    pub async fn connect_worker(database_url: &str) -> Result<Self, DbError> {
+        Self::connect_with_limit(
+            database_url,
+            pool_setting("WORKER_DATABASE_MAX_CONNECTIONS", 5),
+        )
+        .await
+    }
+
+    async fn connect_with_limit(database_url: &str, limit: u32) -> Result<Self, DbError> {
+        let acquire = pool_setting("DATABASE_ACQUIRE_TIMEOUT_SECONDS", 10);
+        let idle = pool_setting("DATABASE_IDLE_TIMEOUT_SECONDS", 300);
         let pool = PgPoolOptions::new()
-            .max_connections(10)
+            .max_connections(limit)
+            .acquire_timeout(StdDuration::from_secs(acquire.into()))
+            .idle_timeout(Some(StdDuration::from_secs(idle.into())))
             .connect(database_url)
             .await?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            topology: Default::default(),
+            assignment_sync: Default::default(),
+        })
     }
 
     pub fn pool(&self) -> &PgPool {

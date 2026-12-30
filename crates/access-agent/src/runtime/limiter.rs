@@ -13,7 +13,7 @@
 //! 内核 `act_connmark` 不可用时优雅降级:跳过整个下行 connmark/IFB 整形,保留上行 eth0 egress 按 mark
 //! 整形,绝不 bail 整次 apply(详见 §7.7.1)。
 
-use std::fs;
+use super::commit_files::write_private;
 
 use anyhow::Context;
 use tokio::process::Command;
@@ -177,6 +177,16 @@ pub(super) async fn reconcile_limiter(
     users: &[UserRateLimit],
     connmark_available: bool,
 ) -> anyhow::Result<()> {
+    let commands = limiter_commands(settings, users, connmark_available);
+    persist_limiter_plan(settings, &commands)?;
+    execute_limiter_plan(settings, &commands).await
+}
+
+pub(super) fn limiter_commands(
+    settings: &AgentSettings,
+    users: &[UserRateLimit],
+    connmark_available: bool,
+) -> Vec<String> {
     let plan_settings = LimiterPlanSettings {
         enabled: settings.rate_limiter_enabled,
         interface: settings.rate_limiter_interface.clone(),
@@ -184,8 +194,13 @@ pub(super) async fn reconcile_limiter(
         root_rate_bps: settings.rate_limiter_root_rate_bps,
         connmark_available,
     };
-    let commands = build_limiter_command_plan(&plan_settings, users);
-    persist_limiter_plan(settings, &commands)?;
+    build_limiter_command_plan(&plan_settings, users)
+}
+
+pub(super) async fn execute_limiter_plan(
+    settings: &AgentSettings,
+    commands: &[String],
+) -> anyhow::Result<()> {
     if settings.rate_limiter_dry_run {
         return Ok(());
     }
@@ -193,21 +208,24 @@ pub(super) async fn reconcile_limiter(
         return Ok(());
     }
     for command in commands {
-        run_limiter_command(&command).await?;
+        run_limiter_command(command).await?;
     }
     Ok(())
 }
 
-fn persist_limiter_plan(settings: &AgentSettings, commands: &[String]) -> anyhow::Result<()> {
-    if let Some(parent) = settings.rate_limiter_plan_path.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("create {:?}", parent))?;
-    }
-    let mut content = "#!/bin/sh\nset -eu\n".to_string();
+// 空计划只保留固定脚本头。仅当旧缓存也无正限速且没有旧规则待清理时才允许使用。
+pub(super) const EMPTY_PLAN: &str = "#!/bin/sh\nset -eu\n";
+
+pub(super) fn persist_limiter_plan(
+    settings: &AgentSettings,
+    commands: &[String],
+) -> anyhow::Result<()> {
+    let mut content = EMPTY_PLAN.to_string();
     for command in commands {
         content.push_str(command);
         content.push('\n');
     }
-    fs::write(&settings.rate_limiter_plan_path, content)
+    write_private(&settings.rate_limiter_plan_path, content.as_bytes())
         .with_context(|| format!("write {:?}", settings.rate_limiter_plan_path))?;
     Ok(())
 }

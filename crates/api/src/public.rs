@@ -75,18 +75,49 @@ pub(crate) async fn download_deploy_artifact(
     let artifact_dir = std::env::var("DEPLOY_ARTIFACT_DIR")
         .unwrap_or_else(|_| "/root/xrayc-artifacts".to_string());
     let path = PathBuf::from(artifact_dir).join(&artifact_name);
-    let bytes = match std_fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({"success": false, "message": "部署产物不存在"})),
-            )
-                .into_response();
-        }
-    };
+    serve_artifact(path, &artifact_name).await
+}
 
-    let mut response = bytes.into_response();
+// 始终在同一打开的文件上获取长度和分块读取，响应被取消后立即释放文件句柄。
+async fn serve_artifact(path: PathBuf, artifact_name: &str) -> Response {
+    use tokio::io::AsyncReadExt;
+    let missing = || {
+        (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"success": false, "message": "部署产物不存在"})),
+        )
+            .into_response()
+    };
+    let mut options = tokio::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let Ok(file) = options.open(path).await else {
+        return missing();
+    };
+    let Ok(meta) = file.metadata().await else {
+        return missing();
+    };
+    if !meta.is_file() {
+        return missing();
+    }
+    let size = meta.len();
+    let chunks = futures_util::stream::try_unfold(file.take(size), |mut input| async move {
+        if input.limit() == 0 {
+            return Ok::<_, std::io::Error>(None);
+        }
+        let mut buf = vec![0; input.limit().min(64 * 1024) as usize];
+        let n = input.read(&mut buf).await?;
+        if n == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        buf.truncate(n);
+        Ok(Some((Bytes::from(buf), input)))
+    });
+    let mut response = Response::new(axum::body::Body::from_stream(chunks));
+    response
+        .headers_mut()
+        .insert(header::CONTENT_LENGTH, HeaderValue::from(size));
     response.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/octet-stream"),
@@ -157,25 +188,26 @@ pub(crate) async fn download_subscription(
         )
             .into_response();
     }
-    let subscription_options = if let Some(pg) = &state.pg {
-        pg.subscription_settings_json()
-            .await
-            .ok()
-            .map(|value| SubscriptionOptions::from_json(&value))
-            .unwrap_or_default()
-    } else {
-        SubscriptionOptions::default()
-    };
     let result = if let Some(pg) = &state.pg {
-        pg.generate_subscription_yaml(&token)
+        pg.generate_subscription_bundle(&token)
             .await
+            .map(|bundle| (bundle.yaml, bundle.options, bundle.userinfo_header))
             .map_err(subscription_error_from_db)
     } else {
-        state.store.read(|data| generate_clash_yaml(data, &token))
+        state
+            .store
+            .read(|data| generate_clash_yaml(data, &token))
+            .map(|yaml| {
+                (
+                    yaml,
+                    SubscriptionOptions::default(),
+                    "upload=0; download=0; total=10737418240; expire=0".to_owned(),
+                )
+            })
     };
 
     match result {
-        Ok(yaml) => {
+        Ok((yaml, subscription_options, userinfo)) => {
             if let Some(pg) = &state.pg {
                 let peer_addr = connect_info.map(|ConnectInfo(addr)| addr);
                 let client_ip = subscription_client_ip(&headers, peer_addr);
@@ -209,12 +241,7 @@ pub(crate) async fn download_subscription(
             )) {
                 headers.insert(header::CONTENT_DISPOSITION, value);
             }
-            let userinfo = if let Some(pg) = &state.pg {
-                pg.subscription_userinfo_header(&token).await.ok()
-            } else {
-                Some("upload=0; download=0; total=10737418240; expire=0".to_string())
-            };
-            if let Some(userinfo) = userinfo.and_then(|value| HeaderValue::from_str(&value).ok()) {
+            if let Ok(userinfo) = HeaderValue::from_str(&userinfo) {
                 headers.insert("subscription-userinfo", userinfo);
             }
             (headers, yaml).into_response()
@@ -290,5 +317,32 @@ pub(crate) fn subscription_error_from_db(error: DbError) -> SubscriptionError {
     match error {
         DbError::Subscription(error) => error,
         _ => SubscriptionError::NoAvailableLines,
+    }
+}
+
+#[cfg(test)]
+mod artifact_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn deployment_artifact_stream_preserves_length_and_bytes() {
+        let data: Vec<_> = (0..200_003).map(|n| (n % 253) as u8).collect();
+        let path = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        tokio::fs::write(&path, &data).await.unwrap();
+        let response = serve_artifact(path.clone(), "demo.tar.gz").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_LENGTH],
+            data.len().to_string()
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), data.len())
+            .await
+            .unwrap();
+        assert!(bytes.as_ref() == data);
+        tokio::fs::remove_file(&path).await.unwrap();
+        assert_eq!(
+            serve_artifact(path, "demo.tar.gz").await.status(),
+            StatusCode::NOT_FOUND
+        );
     }
 }

@@ -6,6 +6,8 @@ mod apply;
 mod apply_config;
 mod apply_failure_summary;
 mod cache;
+mod commit;
+mod commit_files;
 mod core_control;
 mod kernel;
 mod limiter;
@@ -14,6 +16,7 @@ mod node_metrics;
 mod probes;
 mod reboot;
 mod reporting;
+mod self_check;
 mod sessions;
 mod split;
 #[cfg(test)]
@@ -76,6 +79,7 @@ async fn refresh_kernel_capability(
 pub async fn run_agent(settings: AgentSettings) -> anyhow::Result<()> {
     let client = AgentClient::new(&settings.control_plane_url, &settings.node_token)
         .context("create control plane HTTP client")?;
+    let (_session, transaction_dir) = commit::start_session(&settings, &client).await?;
     let start = Instant::now();
     let cached_config = match load_active_config_cache(&settings) {
         Ok(cache) => cache,
@@ -84,7 +88,8 @@ pub async fn run_agent(settings: AgentSettings) -> anyhow::Result<()> {
             None
         }
     };
-    let mut applied_config_version = startup_config_version(&settings, cached_config.as_ref()).await;
+    let mut applied_config_version =
+        startup_config_version(&settings, cached_config.as_ref()).await;
     let mut active_config = cached_config.and_then(|cache| cache.config);
     let mut metrics_state = MetricsState::default();
     // 监控中心宿主指标采集状态(阶段B):loop 外声明,跨心跳保留上次 CPU 采样以算占用率。
@@ -111,17 +116,21 @@ pub async fn run_agent(settings: AgentSettings) -> anyhow::Result<()> {
     // 按需自签的失败退避状态:跨心跳保留每域名上次签发失败时刻,
     // 退避窗口内不对同域名重试,避免每 30s 心跳锤 Let's Encrypt 触发限频。
     let mut sign_backoff = SignBackoff::default();
-    // 跨心跳保留上次控制面下发的节点 node_domains 清单:本次心跳采集证书状态时把它纳入,
-    // 让 PUT 新加、还没建入口的域名也被上报状态,供控制面刷新 cert_status(修 #60)。
-    // 心跳响应里的 node_domains 在本次响应解析后才拿到,故用于「下一次」心跳的采集。
-    let mut last_node_domains: Vec<crate::client::NodeDomain> = Vec::new();
+    let mut checks = self_check::SelfCheck::new(
+        std::env::var("AGENT_SELF_CHECK_INTERVAL_SECONDS")
+            .ok()
+            .map(|s| s.trim().parse::<u64>())
+            .transpose()
+            .context("AGENT_SELF_CHECK_INTERVAL_SECONDS 必须为非负整数")?,
+    );
 
     loop {
         tokio::select! {
             _ = heartbeat.tick() => {
                 // 仍处内核降级态时每次心跳重新探测:管理员重启换上新内核后,
                 // connmark 恢复可用即自动撤销降级、复位待重启标记,无需重启 agent。
-                if !kernel_capability.connmark_available {
+                let degraded = !kernel_capability.connmark_available;
+                if degraded {
                     kernel_capability = refresh_kernel_capability(
                         &settings,
                         kernel_capability,
@@ -129,16 +138,8 @@ pub async fn run_agent(settings: AgentSettings) -> anyhow::Result<()> {
                     )
                     .await;
                 }
-                // 限速整形自愈:整形被外部拆掉(降级恢复/网卡变动/手动清/重启后配置未变、
-                // 中心不再下发 config)时,不等配置变化就在本心跳幂等重建,杜绝限速静默失效;
-                // 整形完好则只探测不动(不干扰在途流量)。用上一轮生效配置的限速项。
-                if let Some(cfg) = active_config.as_ref() {
-                    limiter::ensure_limiter_shaping(
-                        &settings,
-                        &cfg.rate_limits,
-                        kernel_capability.connmark_available,
-                    )
-                    .await;
+                if checks.due(Instant::now(), degraded && kernel_capability.connmark_available) {
+                    checks.refresh(&settings, active_config.as_ref(), kernel_capability.connmark_available).await;
                 }
                 let runtime_core_results = std::mem::take(&mut pending_runtime_core_results);
                 // 心跳前采集一次宿主指标:任一项失败软失败返回 None,不影响心跳照常发出。
@@ -148,17 +149,17 @@ pub async fn run_agent(settings: AgentSettings) -> anyhow::Result<()> {
                     &settings,
                     start.elapsed(),
                     applied_config_version.as_deref(),
-                    active_config.as_ref(),
-                    pending_tls_renew_result.take(),
+                    checks.certificates.clone(),
+                    pending_tls_renew_result.clone(),
                     runtime_core_results.clone(),
-                    &last_node_domains,
                     kernel_capability,
                     pending_reboot_result.take(),
                     node_metrics,
                 ).await {
                     Ok(outcome) => {
-                        // 记下本次控制面下发的节点域名清单,供下一次心跳采集证书状态时纳入(修 #60)。
-                        last_node_domains = outcome.node_domains.clone();
+                        pending_tls_renew_result = None;
+                        let changed = checks.changed(&outcome.node_domains, outcome.replace_active_config, outcome.tls_renew_task.is_some());
+                        checks.domains.clone_from(&outcome.node_domains);
                         if let Some(version) = outcome.applied_config_version {
                             applied_config_version = Some(version);
                         }
@@ -168,19 +169,6 @@ pub async fn run_agent(settings: AgentSettings) -> anyhow::Result<()> {
                             // 仍在配置中的用户保留累计基线，避免每次带配置心跳把
                             // /metrics 实时速率清成 0（见 metrics::retain_for_active_config）。
                             metrics_state.retain_for_active_config(active_config.as_ref());
-                        }
-                        if !outcome.probe_tasks.is_empty() {
-                            if let Err(error) = report_probe_tasks_snapshot(
-                                &client,
-                                &settings,
-                                active_config.as_ref(),
-                                &outcome.probe_tasks,
-                                unix_now() as i64,
-                            )
-                            .await
-                            {
-                                warn!(%error, "manual probe task report failed");
-                            }
                         }
                         if let Some(task) = outcome.tls_renew_task {
                             // 显式续期/签发任务:走逐域名签发(内部复用按需自签逻辑 + 退避)。
@@ -195,8 +183,8 @@ pub async fn run_agent(settings: AgentSettings) -> anyhow::Result<()> {
                                 Ok(result) => pending_tls_renew_result = Some(result),
                                 Err(error) => warn!(%error, "TLS certificate renewal failed"),
                             }
-                        } else if !outcome.node_domains.is_empty() {
-                            // 按需自签:无显式任务但有节点域名清单时,每次心跳核验逐域名,
+                        } else if (changed || checks.sign_pending) && !outcome.node_domains.is_empty() {
+                            // 按需自签:无显式任务但有节点域名清单时,到期或状态变化时逐域名核验,
                             // 只签缺的/过期的(x509 -checkend 有效即跳过),失败进退避,
                             // 使「编辑加域名→下次心跳自动签」成立。结果不回报(无 request_id)。
                             if let Err(error) = execute_node_domains_sign(
@@ -208,6 +196,26 @@ pub async fn run_agent(settings: AgentSettings) -> anyhow::Result<()> {
                             .await
                             {
                                 warn!(%error, "on-demand certificate sign failed");
+                            }
+                        }
+                        // 变更和显式续期在收到本次响应时立即生效，下一次心跳携带新快照。
+                        if changed {
+                            checks.refresh(&settings, active_config.as_ref(), kernel_capability.connmark_available).await;
+                        } else if checks.sign_pending && !checks.domains.is_empty() {
+                            checks.certificates = collect_tls_certificates(&settings, active_config.as_ref(), &checks.domains);
+                        }
+                        checks.sign_pending = false;
+                        if !outcome.probe_tasks.is_empty() {
+                            if let Err(error) = report_probe_tasks_snapshot(
+                                &client,
+                                &settings,
+                                active_config.as_ref(),
+                                &outcome.probe_tasks,
+                                unix_now() as i64,
+                            )
+                            .await
+                            {
+                                warn!(%error, "manual probe task report failed");
                             }
                         }
                         for task in outcome.runtime_core_tasks {
@@ -230,6 +238,7 @@ pub async fn run_agent(settings: AgentSettings) -> anyhow::Result<()> {
                 }
             }
             _ = traffic.tick() => {
+                let before_version = applied_config_version.clone();
                 match collect_and_report_runtime(
                     &client,
                     &settings,
@@ -247,12 +256,21 @@ pub async fn run_agent(settings: AgentSettings) -> anyhow::Result<()> {
                         warn!(%error, "runtime report failed");
                     }
                 }
+                // 流量上报也可能触发配置切换，禁止在存在未完成恢复记录时执行自检。
+                if before_version != applied_config_version && !transaction_dir.join(commit::UNDO).try_exists()? {
+                    checks.refresh(&settings, active_config.as_ref(), kernel_capability.connmark_available).await;
+                }
             }
             signal = tokio::signal::ctrl_c() => {
                 signal.context("listen for shutdown signal")?;
                 info!("shutdown signal received");
                 break;
             }
+        }
+        // 未清掉的恢复记录说明提交/回滚未完成。禁止旧内存继续执行限速自愈，
+        // 退出交给守护程序重启，在下次启动核对磁盘、缓存和内核。
+        if transaction_dir.join(commit::UNDO).try_exists()? {
+            anyhow::bail!("xray config inconsistent: pending transaction requires recovery");
         }
     }
 
@@ -267,10 +285,9 @@ async fn send_heartbeat(
     settings: &AgentSettings,
     uptime: Duration,
     applied_config_version: Option<&str>,
-    active_config: Option<&AccessConfig>,
+    tls_certificates: Vec<crate::client::TlsCertificateReport>,
     tls_renew_result: Option<crate::client::TlsRenewResult>,
     runtime_core_results: Vec<RuntimeCoreControlResult>,
-    node_domains: &[crate::client::NodeDomain],
     kernel_capability: KernelCapability,
     reboot_result: Option<crate::client::RebootResult>,
     node_metrics: Option<crate::client::NodeMetricsReport>,
@@ -288,7 +305,7 @@ async fn send_heartbeat(
                 .filter(|value| !value.trim().is_empty()),
             applied_config_version: applied_config_version.map(ToOwned::to_owned),
             uptime_seconds: uptime.as_secs(),
-            tls_certificates: collect_tls_certificates(settings, active_config, node_domains),
+            tls_certificates,
             tls_renew_result,
             runtime_core_results,
             // 内核能力软信号上报:供控制面落库、面板显示"内核待升级·需重启"。

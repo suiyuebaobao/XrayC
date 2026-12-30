@@ -40,6 +40,7 @@ watch(
       void loadDevices();
     }
   },
+  { immediate: true },
 );
 
 async function loadDevices() {

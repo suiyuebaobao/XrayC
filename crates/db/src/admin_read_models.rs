@@ -126,7 +126,11 @@ pub(super) fn admin_plan_json(row: AdminPlanRow, line_groups: Vec<Value>) -> Val
 
 pub(super) fn admin_user_json(row: AdminUserListRow) -> Value {
     let unlimited = row.limit_bytes == -1;
-    let remaining_bytes = if unlimited { -1 } else { (row.limit_bytes - row.used_bytes).max(0) };
+    let remaining_bytes = if unlimited {
+        -1
+    } else {
+        (row.limit_bytes - row.used_bytes).max(0)
+    };
     let effective_rate_limit_bps = row
         .user_rate_limit_bps
         .unwrap_or(row.plan_rate_limit_bps)

@@ -520,8 +520,12 @@ mod node_domain_read_model_tests {
 #[test]
 fn unlimited_traffic_tracks_usage_without_exhaustion() {
     let mut subscription = UserSubscription {
-        user_id: Uuid::nil(), plan_id: Uuid::nil(), active: true,
-        expires_at: Utc::now(), used_bytes: 1_000, limit_bytes: u64::MAX,
+        user_id: Uuid::nil(),
+        plan_id: Uuid::nil(),
+        active: true,
+        expires_at: Utc::now(),
+        used_bytes: 1_000,
+        limit_bytes: u64::MAX,
     };
     subscription.add_billed(500);
     assert_eq!(subscription.used_bytes, 1_500);

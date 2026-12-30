@@ -4,10 +4,10 @@
 -->
 <script setup lang="ts">
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { defineAsyncComponent, computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import PageHeader from '@/components/PageHeader.vue';
-import AccessEntryDialog from '@/views/access-entries/AccessEntryDialog.vue';
+import BoundLineList from './access-entries/BoundLineList.vue';
 import {
   entryPayloadForMode,
   entryTransportsCarriageFromMode,
@@ -38,6 +38,8 @@ import {
 } from '@/services/api';
 
 type EntryFormMode = 'create' | 'edit';
+
+const AccessEntryDialog = defineAsyncComponent(() => import('@/views/access-entries/AccessEntryDialog.vue'));
 
 const route = useRoute();
 const loading = ref(false);
@@ -440,39 +442,10 @@ function entryAddress(entry: AccessEntrySummary) {
     </el-table>
   </el-card>
 
-  <el-card shadow="never" class="entry-card">
-    <template #header>
-      <div class="card-header">
-        <strong>已绑定线路</strong>
-        <span class="muted-text">{{ selectedEntry?.name || '请选择入口' }}</span>
-      </div>
-    </template>
-    <el-table :data="selectedBindings" row-key="id" stripe>
-      <el-table-column label="绑定名称" min-width="220">
-        <template #default="{ row }: { row: AccessEntryExitBindingSummary }">
-          {{ row.name || row.exitEndpointName || row.id }}
-        </template>
-      </el-table-column>
-      <el-table-column label="出口线路" min-width="220">
-        <template #default="{ row }: { row: AccessEntryExitBindingSummary }">
-          {{ row.exitEndpointName || row.exitEndpointId }}
-        </template>
-      </el-table-column>
-      <el-table-column label="状态" width="90">
-        <template #default="{ row }: { row: AccessEntryExitBindingSummary }">
-          <el-tag :type="row.enabled ? 'success' : 'info'" effect="plain">{{ row.enabled ? '启用' : '停用' }}</el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column label="操作" width="90" fixed="right">
-        <template #default="{ row }: { row: AccessEntryExitBindingSummary }">
-          <el-button text type="danger" @click="deleteBinding(row)">删除</el-button>
-        </template>
-      </el-table-column>
-    </el-table>
-  </el-card>
+  <BoundLineList :entry-name="selectedEntry?.name" :selected-bindings="selectedBindings" @remove="deleteBinding" />
 
   <AccessEntryDialog
-    v-model="entryDialogOpen"
+    v-if="entryDialogOpen" v-model="entryDialogOpen"
     :access-nodes="accessNodes"
     :entry-form="entryForm"
     :saving="saving"
@@ -515,37 +488,4 @@ function entryAddress(entry: AccessEntrySummary) {
   </el-dialog>
 </template>
 
-<style scoped>
-.entry-summary,
-.entry-card {
-  margin-bottom: 16px;
-}
-
-.entry-summary span,
-.stacked small,
-.muted-text {
-  color: #6b7280;
-}
-
-.entry-summary strong {
-  display: block;
-  margin-top: 8px;
-  font-size: 28px;
-}
-
-.stacked {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.card-header {
-  align-items: center;
-  display: flex;
-  justify-content: space-between;
-}
-
-.entry-field {
-  width: 100%;
-}
-</style>
+<style scoped src="../styles/access-entries.css"></style>

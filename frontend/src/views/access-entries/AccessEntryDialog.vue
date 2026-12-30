@@ -156,6 +156,7 @@ watch(
       normalizeEntryProtocolFields();
     }
   },
+  { immediate: true },
 );
 
 // 地址类型变化（切连接方式 / 切节点收敛）时，重新归一协议、安全模式和传输，保证只剩可用项。

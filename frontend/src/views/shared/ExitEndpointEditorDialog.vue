@@ -3,8 +3,9 @@
 import { ElMessage } from 'element-plus';
 import { computed, reactive, ref, watch } from 'vue';
 import { apiClient, type ExitEndpointSummary, type ExitResourceSummary, type NodeDomain, type ThirdPartyExitEndpointOutboundType } from '@/services/api';
-import { defaultOutboundConfig, ensureNoHongKongHysteria, outboundOptionsForRegion, parseJsonObject, protocolConfigHint, validateProtocolConfig, vlessSecurityFromConfigText, setVlessOutboundSecurity, vlessSecurityOptions } from '@/views/exit-pools/exitPoolsPageHelpers';
-import { localExitVlessSecurityOptionsForDomainKind } from '@/views/access-lines/localExitLines';
+import { ensureNoHongKongHysteria, validateProtocolConfig } from '@/views/exit-pools/exitPoolsPageHelpers';
+import ExitProtocolFields from './ExitProtocolFields.vue';
+import { configObject } from './exitProtocol';
 import { formatJson } from '@/views/line-pool/format';
 import { isNodeLocalResource } from '@/views/shared/exitOwnership';
 
@@ -27,12 +28,6 @@ const title = computed(() => isLocal.value ? '编辑本机出口线路' : '查�
 const form = reactive({ name: '', host: '', port: 443, enabled: true, region: '', provider: '',
   outboundType: 'socks' as ThirdPartyExitEndpointOutboundType, nodeDomainId: '',
   outboundConfig: '{}', streamConfig: '{}', probeConfig: '{}' });
-const vlessSecurity = computed({
-  get: () => vlessSecurityFromConfigText(form.outboundConfig),
-  set: (value: 'none' | 'tls' | 'reality') => { form.outboundConfig = setVlessOutboundSecurity(form.outboundConfig, value); },
-});
-const securityOptions = computed(() => isLocal.value
-  ? localExitVlessSecurityOptionsForDomainKind(form.nodeDomainId ? 'direct' : '') : vlessSecurityOptions);
 let baseline = { ...form };
 let loadGeneration = 0;
 
@@ -75,10 +70,6 @@ watch(() => [visible.value, props.endpointId], async () => {
   } finally { if (generation === loadGeneration) loading.value = false; }
 }, { immediate: true });
 
-function changeProtocol(value: ThirdPartyExitEndpointOutboundType) {
-  form.outboundConfig = defaultOutboundConfig(value); form.streamConfig = '{}';
-}
-
 async function save() {
   if (!endpoint.value || !resource.value) return;
   saving.value = true;
@@ -87,16 +78,16 @@ async function save() {
     if (!form.name.trim() || !form.host.trim()) throw new Error('线路名称和地址不能为空。');
     if (!Number.isInteger(form.port) || form.port < 1 || form.port > 65535) throw new Error('端口必须在 1-65535 之间');
     ensureNoHongKongHysteria(form.outboundType, form.region);
-    const outbound = form.outboundConfig !== baseline.outboundConfig ? parseJsonObject(form.outboundConfig) : undefined;
+    const outbound = form.outboundConfig !== baseline.outboundConfig ? configObject(form.outboundConfig, '连接配置') : undefined;
     if (outbound) validateProtocolConfig(form.outboundType, outbound);
     const connection = {
       host: form.host !== baseline.host ? form.host.trim() : undefined,
       port: form.port !== baseline.port ? form.port : undefined,
       enabled: form.enabled !== baseline.enabled ? form.enabled : undefined,
       outbound_config: outbound,
-      stream_config: form.streamConfig !== baseline.streamConfig ? parseJsonObject(form.streamConfig) : undefined,
+      stream_config: form.streamConfig !== baseline.streamConfig ? configObject(form.streamConfig, '传输配置') : undefined,
     };
-    const probeConfig = form.probeConfig !== baseline.probeConfig ? parseJsonObject(form.probeConfig) : undefined;
+    const probeConfig = form.probeConfig !== baseline.probeConfig ? configObject(form.probeConfig, '探测配置') : undefined;
     const name = form.name !== baseline.name ? form.name.trim() : undefined;
     const resourcePatch = {
       name, region_code: form.region !== baseline.region ? form.region.trim() : undefined,
@@ -137,39 +128,26 @@ async function save() {
 </script>
 
 <template>
-  <el-dialog v-model="visible" :title="title" width="760px" append-to-body :close-on-click-modal="!saving" destroy-on-close>
+  <el-dialog v-model="visible" :title="title" width="760px" append-to-body top="5vh" :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving" destroy-on-close>
     <el-skeleton v-if="loading" :rows="7" animated />
     <el-alert v-else-if="loadError" :title="loadError" type="error" :closable="false" />
-    <el-form v-else label-position="top">
+    <el-form v-else class="editor" label-position="top" :disabled="saving" @submit.prevent>
       <el-row :gutter="16">
-        <el-col :xs="24" :sm="12"><el-form-item :label="isLocal ? '协议档名称' : '线路名称'"><el-input v-model="form.name" /></el-form-item></el-col>
-        <el-col :xs="24" :sm="12"><el-form-item label="协议">
-          <el-input v-if="isLocal" :model-value="form.outboundType" disabled />
-          <el-select v-else v-model="form.outboundType" @change="changeProtocol">
-            <el-option v-for="option in outboundOptionsForRegion(form.region)" :key="option.value" :label="option.label" :value="option.value" :disabled="option.disabled" />
-          </el-select>
-        </el-form-item></el-col>
-        <el-col v-if="form.outboundType === 'vless'" :xs="24" :sm="12"><el-form-item label="VLESS 安全模式"><el-select v-model="vlessSecurity">
-          <el-option v-for="option in securityOptions" :key="option.value" :label="option.label" :value="option.value" />
-        </el-select></el-form-item></el-col>
-        <el-col :xs="24" :sm="16"><el-form-item label="地址"><el-input v-model="form.host" /></el-form-item></el-col>
-        <el-col :xs="24" :sm="8"><el-form-item label="端口"><el-input-number v-model="form.port" :min="1" :max="65535" /></el-form-item></el-col>
-        <el-col v-if="isLocal" :xs="24" :sm="16"><el-form-item label="选用域名"><el-select v-model="form.nodeDomainId" clearable placeholder="留空=免证书">
-          <el-option v-for="domain in domains.filter((item) => item.kind === 'direct')" :key="domain.id" :value="domain.id" :label="domain.domain" />
-        </el-select></el-form-item></el-col>
+        <el-col :xs="24" :sm="16"><el-form-item :label="isLocal ? '协议档名称' : '线路名称'"><el-input v-model="form.name" /></el-form-item></el-col>
         <el-col :xs="24" :sm="8"><el-form-item label="状态"><el-switch v-model="form.enabled" active-text="启用" inactive-text="停用" /></el-form-item></el-col>
+        <el-col :xs="24" :sm="12"><el-form-item label="地区代码"><el-input v-model="form.region" /></el-form-item></el-col>
+        <el-col :xs="24" :sm="12"><el-form-item label="供应商"><el-input v-model="form.provider" /></el-form-item></el-col>
       </el-row>
-      <el-collapse>
-        <el-collapse-item name="advanced" title="高级连接设置">
-          <el-row :gutter="16">
-            <el-col :xs="24" :sm="12"><el-form-item label="地区代码"><el-input v-model="form.region" /></el-form-item></el-col>
-            <el-col :xs="24" :sm="12"><el-form-item label="供应商"><el-input v-model="form.provider" /></el-form-item></el-col>
-          </el-row>
-          <el-form-item label="连接配置 JSON"><el-input v-model="form.outboundConfig" type="textarea" :rows="6" :placeholder="protocolConfigHint(form.outboundType)" /></el-form-item>
-          <el-form-item label="Stream 配置 JSON"><el-input v-model="form.streamConfig" type="textarea" :rows="4" /></el-form-item>
-          <el-form-item label="探测配置 JSON"><el-input v-model="form.probeConfig" type="textarea" :rows="3" /></el-form-item>
-        </el-collapse-item>
-      </el-collapse>
+      <el-form-item v-if="isLocal" label="选用域名">
+        <el-select v-model="form.nodeDomainId" clearable placeholder="留空=免证书">
+          <el-option v-for="domain in domains.filter((item) => item.kind === 'direct')" :key="domain.id" :value="domain.id" :label="domain.domain" />
+        </el-select>
+      </el-form-item>
+      <ExitProtocolFields v-model:protocol="form.outboundType" v-model:outbound="form.outboundConfig"
+        v-model:stream="form.streamConfig" v-model:probe="form.probeConfig" :region="form.region" :local="isLocal" :domain-id="form.nodeDomainId">
+        <el-form-item label="地址"><el-input v-model="form.host" /></el-form-item>
+        <el-form-item label="端口"><el-input-number v-model="form.port" :min="1" :max="65535" /></el-form-item>
+      </ExitProtocolFields>
     </el-form>
     <template #footer>
       <el-button :disabled="saving" @click="visible = false">取消</el-button>
@@ -179,5 +157,6 @@ async function save() {
 </template>
 
 <style scoped>
+.editor { max-height:calc(90dvh - 152px); overflow-y:auto; padding-right:6px; }
 :deep(.el-select), :deep(.el-input-number) { width: 100%; }
 </style>

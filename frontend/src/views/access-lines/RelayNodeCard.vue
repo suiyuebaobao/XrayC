@@ -21,6 +21,8 @@ import {
   reportedNumber,
   statusType,
 } from '@/views/access-lines/format';
+import RelayDomainList from './RelayDomainList.vue';
+import { distinctRemark } from './domainSwitch';
 import type { RelayNodeView } from '@/views/access-lines/types';
 
 const props = defineProps<{
@@ -66,12 +68,10 @@ const hasAnyDirectAddress = computed(
 // 默认展开域名清单：直连域名 + CF 域名 + 各自证书状态/续约入口都直接可见，不用再点「查看清单」。
 const domainsExpanded = ref(true);
 
-function nodeDomainLabel(domain: { domain: string; kind: 'direct' | 'cf'; isPrimary: boolean }) {
-  const kindLabel = domain.kind === 'cf' ? 'CF' : '直连';
-  return `${domain.domain}（${kindLabel}${domain.isPrimary ? ' · 主' : ''}）`;
-}
+const remark = computed(() => distinctRemark(props.node));
 
 const emit = defineEmits<{
+  (event: 'changed'): void;
   (event: 'selection-change', node: RelayNodeView, checked: boolean): void;
   (event: 'edit', node: RelayNodeView): void;
   (event: 'delete', node: RelayNodeView): void;
@@ -86,14 +86,6 @@ const tlsRenewDisabled = computed(
     || props.node.tlsRenewStatus === 'queued'
     || props.node.tlsRenewStatus === 'running',
 );
-
-// 点域名行后的「续约 SSL 证书」标签：下发节点级 SSL 续约（续该节点全部证书，含本域名）；禁用/续约中不触发。
-function renewSsl() {
-  if (tlsRenewDisabled.value || props.renewingTls) {
-    return;
-  }
-  emit('renew-tls', props.node);
-}
 
 function lineDisplayName(line: AccessLine) {
   return line.exitEndpointName || line.name || line.exitEndpointId || '未返回线路';
@@ -114,7 +106,7 @@ function lineDisplayName(line: AccessLine) {
           <div>
             <strong>{{ node.name }}</strong>
             <p>{{ node.publicHost ? `${node.publicHost}:${node.publicPort || 443}` : '未设置用户访问地址' }}</p>
-            <p v-if="node.remark" class="relay-card__remark">{{ node.remark }}</p>
+            <p v-if="remark" class="relay-card__remark">备注：{{ remark }}</p>
           </div>
         </div>
         <div class="relay-card__actions">
@@ -129,7 +121,7 @@ function lineDisplayName(line: AccessLine) {
             text
             type="primary"
             :loading="renewingTls"
-            :disabled="node.tlsCertificates.length === 0 || node.tlsRenewStatus === 'queued' || node.tlsRenewStatus === 'running'"
+            :disabled="tlsRenewDisabled"
             @click="emit('renew-tls', node)"
           >
             续期 SSL
@@ -177,24 +169,7 @@ function lineDisplayName(line: AccessLine) {
         <el-tag size="small" type="info" effect="plain">IP 直连</el-tag>
         <span>{{ ipDirectAddress }}</span>
       </div>
-      <div v-for="domain in node.domains" :key="domain.id" class="relay-card__domain-row">
-        <el-tag size="small" :type="domain.kind === 'cf' ? 'warning' : 'success'" effect="plain">
-          {{ domain.kind === 'cf' ? 'CF 域名' : '直连域名' }}
-        </el-tag>
-        <span>{{ nodeDomainLabel(domain) }}</span>
-        <el-tag v-if="domain.certStatus" size="small" effect="plain">证书：{{ domain.certStatus }}</el-tag>
-        <el-tag
-          size="small"
-          type="primary"
-          effect="dark"
-          class="relay-card__renew-tag"
-          :class="{ 'relay-card__renew-tag--disabled': tlsRenewDisabled || renewingTls }"
-          :title="domain.kind === 'cf' ? 'CF 域名经 HTTP-01 自动续约（免 token）' : '直连域名 HTTP-01 自动续约'"
-          @click="renewSsl"
-        >
-          {{ renewingTls ? '续约中…' : '续约 SSL 证书' }}
-        </el-tag>
-      </div>
+      <RelayDomainList :node="node" @changed="emit('changed')" />
     </div>
 
     <el-table :data="node.lines" empty-text="该中转节点还没有运行入口，请到入口管理创建。" stripe>
@@ -282,17 +257,5 @@ function lineDisplayName(line: AccessLine) {
   align-items: center;
   display: flex;
   gap: 8px;
-}
-
-/* 域名行后的「续约 SSL 证书」标签：可点击下发节点级续约；禁用/续约中置灰不可点。 */
-.relay-card__renew-tag {
-  cursor: pointer;
-  margin-left: auto;
-  user-select: none;
-}
-
-.relay-card__renew-tag--disabled {
-  cursor: not-allowed;
-  opacity: 0.5;
 }
 </style>

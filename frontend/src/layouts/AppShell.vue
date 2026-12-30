@@ -3,6 +3,7 @@
 import {
   DataBoard,
   Connection,
+  MagicStick,
   User,
   Tickets,
   SetUp,
@@ -27,6 +28,7 @@ import { adminWorkspaces, userNavigation, workspaceForPath } from "./navigation"
 const icons = {
   DataBoard,
   Connection,
+  MagicStick,
   User,
   Tickets,
   SetUp,

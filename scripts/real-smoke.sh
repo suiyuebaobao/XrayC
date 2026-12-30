@@ -140,7 +140,8 @@ curl_bearer_get() {
   local output="$4"
   local status_file="$5"
   local err_file="$tmp_dir/curl-bearer.err"
-  local auth_config="$tmp_dir/curl-bearer-${BASHPID}-${RANDOM}.conf"
+  local auth_config
+  auth_config="$(mktemp "$tmp_dir/curl-bearer.XXXXXXXX")"
 
   echo "Checking ${label}"
   write_curl_bearer_config "$token" "$auth_config"

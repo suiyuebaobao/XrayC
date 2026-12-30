@@ -28,6 +28,18 @@ impl PgStore {
         renew_result: Option<AgentTlsRenewResult>,
     ) -> Result<(), DbError> {
         let mut tx = self.pool.begin().await?;
+        Self::record_agent_tls_status_on(&mut tx, access_node_id, certificates, renew_result)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(super) async fn record_agent_tls_status_on(
+        conn: &mut sqlx::PgConnection,
+        access_node_id: Uuid,
+        certificates: Vec<AgentTlsCertificateReport>,
+        renew_result: Option<AgentTlsRenewResult>,
+    ) -> Result<(), DbError> {
         // 先抽出每条上报的 (域名, 归一化状态),供后续按域名刷新 node_domains.cert_status(修 #60)。
         // 复用与 tls_certificates blob 相同的状态归一化,保证 blob 与 cert_status 取值一致;
         // 空/非法状态条目跳过,不写入。
@@ -43,25 +55,19 @@ impl PgStore {
         )
         .bind(access_node_id)
         .bind(certificates_json)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
 
         // 按域名把证书状态回写到 node_domains.cert_status:每条上报只更新该节点同名域名行,
         // 不在上报里的 node_domains 不被触及(保持原值,不清成 unknown),修 #60。
-        for (domain, status) in domain_statuses {
-            sqlx::query(
-                r#"
-                UPDATE node_domains
-                SET cert_status = $3
-                WHERE access_node_id = $1
-                  AND domain = $2
-                "#,
-            )
-            .bind(access_node_id)
-            .bind(domain)
-            .bind(status)
-            .execute(&mut *tx)
-            .await?;
+        // 同域名按最后一次报告为准，成批更新，证书状态相同时不触发无效写入。
+        if !domain_statuses.is_empty() {
+            let latest: HashMap<_, _> = domain_statuses.into_iter().collect();
+            let (domains, statuses): (Vec<_>, Vec<_>) = latest.into_iter().unzip();
+            sqlx::query("UPDATE node_domains d SET cert_status=v.status
+                FROM unnest($2::text[], $3::text[]) AS v(domain,status)
+                WHERE d.access_node_id=$1 AND d.domain=v.domain AND d.cert_status IS DISTINCT FROM v.status")
+                .bind(access_node_id).bind(domains).bind(statuses).execute(&mut *conn).await?;
         }
 
         if let Some(result) = renew_result {
@@ -81,11 +87,10 @@ impl PgStore {
             .bind(result.request_id)
             .bind(status)
             .bind(message)
-            .execute(&mut *tx)
+            .execute(&mut *conn)
             .await?;
         }
 
-        tx.commit().await?;
         Ok(())
     }
 

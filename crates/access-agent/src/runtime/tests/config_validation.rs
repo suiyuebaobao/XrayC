@@ -24,19 +24,21 @@ async fn candidate_keeps_json_extension_and_reload_uses_the_live_file() {
         let dir = tempdir().unwrap();
         let (base_url, request) = spawn_one_shot_server().await;
         let mut settings = test_settings(base_url, dir.path());
-        settings.xray_config_path = dir.path().join("current.test config.json");
+        settings.xray_config_path = dir.path().join("conf/current.test config.json");
+        // 状态目录和配置目录分离。验证命令断言候选文件不在核心扫描目录。
         settings.xray_test_command = r#"
             set -eu
             test "$XRAYC_XRAY_CONFIG" = "$XRAYC_RUNTIME_CONFIG"
             case "$XRAYC_XRAY_CONFIG" in
-              *".pending.json") cp "$XRAYC_XRAY_CONFIG" "$XRAYC_XRAY_CONFIG.validated" ;;
+              */agent-state.json.transaction/*.pending.json)
+                cp "$XRAYC_XRAY_CONFIG" "$(dirname "$XRAYC_XRAY_CONFIG")/validated" ;;
               *) echo 'unsupported config file extension' >&2; exit 23 ;;
             esac"#
             .into();
         settings.xray_reload_command = r#"
             set -eu
             test "$XRAYC_XRAY_CONFIG" = "$XRAYC_RUNTIME_CONFIG"
-            cmp "$XRAYC_XRAY_CONFIG" "$XRAYC_XRAY_CONFIG.pending.json.validated"
+            cmp "$XRAYC_XRAY_CONFIG" "$(dirname "$XRAYC_XRAY_CONFIG")/../agent-state.json.transaction/validated"
             touch "$XRAYC_XRAY_CONFIG.reloaded""#
             .into();
         let client = AgentClient::new(&settings.control_plane_url, &settings.node_token).unwrap();
@@ -55,11 +57,11 @@ async fn candidate_keeps_json_extension_and_reload_uses_the_live_file() {
         assert_eq!(outcome.applied_config_version.as_deref(), Some("new"));
         assert!(dir
             .path()
-            .join("current.test config.json.reloaded")
+            .join("conf/current.test config.json.reloaded")
             .exists());
         assert!(!dir
             .path()
-            .join("current.test config.json.pending.json")
+            .join("conf/current.test config.json.pending.json")
             .exists());
         assert!(request.await.unwrap().contains(r#""success":true"#));
     }
@@ -229,6 +231,12 @@ async fn real_xray_validates_candidate_outbounds_and_rejects_invalid_refresh() {
     ];
     for (i, protocol) in protocols.into_iter().enumerate() {
         let tag = format!("exit-{i}");
+        // 按真实拆分逻辑，没有线路或路由引用的出口会被过滤，必须显式引用各协议。
+        let mut line = valid.access_lines[0].clone();
+        line.id = format!("line-{i}");
+        line.listen_port = 4400 + i as u16;
+        line.default_exit_tag = tag.clone();
+        valid.access_lines.push(line);
         valid.exit_endpoints.push(ExitEndpoint {
             id: tag.clone(),
             tag,
@@ -268,6 +276,17 @@ async fn real_xray_validates_candidate_outbounds_and_rejects_invalid_refresh() {
         assert_eq!(outcome.replace_active_config, ok, "{version}");
         assert!(!dir.path().join("config.json.pending.json").exists());
         let cache = load_active_config_cache(&settings).unwrap().unwrap();
+        if version == "good" {
+            let active: serde_json::Value =
+                serde_json::from_slice(&fs::read(&settings.xray_config_path).unwrap()).unwrap();
+            for name in ["socks", "http", "vless", "trojan"] {
+                assert!(active["outbounds"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|out| out["protocol"] == name));
+            }
+        }
         if ok {
             assert_eq!(cache.config_version.as_deref(), Some(version));
             assert!(report.contains(r#""success":true"#));

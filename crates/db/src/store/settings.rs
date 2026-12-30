@@ -92,26 +92,6 @@ impl PgStore {
             .unwrap_or(false))
     }
 
-    pub async fn access_operations_settings_json(&self) -> Result<Value, DbError> {
-        let value = self
-            .site_setting_json("access_operations", default_access_operations_setting())
-            .await?;
-        Ok(normalize_access_operations_setting(value))
-    }
-
-    pub async fn update_access_operations_settings_json(
-        &self,
-        value: Value,
-    ) -> Result<Value, DbError> {
-        let value = normalize_access_operations_setting(merge_json(
-            default_access_operations_setting(),
-            value,
-        ));
-        self.upsert_site_setting_json("access_operations", value)
-            .await?;
-        self.access_operations_settings_json().await
-    }
-
     pub(crate) async fn access_probe_policy(&self) -> Result<AccessProbePolicy, DbError> {
         let value = self.access_operations_settings_json().await?;
         Ok(access_probe_policy_from_setting(&value))

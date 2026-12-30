@@ -2,7 +2,7 @@
 <script setup lang="ts">
 import { ArrowRight, Connection, Grid, List, Plus, Refresh, Search, Share } from "@element-plus/icons-vue";
 import { ElMessage } from "element-plus";
-import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
+import { defineAsyncComponent, computed, onMounted, onUnmounted, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import PageHeader from "@/components/PageHeader.vue";
 import {
@@ -11,10 +11,14 @@ import {
   type AccessEntryExitBindingSummary,
   type AccessNodeSummary,
   type ExitEndpointSummary,
+  type PlanInfo,
   type LineGroupSummary,
 } from "@/services/api";
 import { bindingAddresses, lineConfigStatus } from "@/views/lines/lineStatus";
 const router = useRouter();
+const LineDetailDiagnosticDrawer = defineAsyncComponent(() => import("./lines/LineDetailDiagnosticDrawer.vue"));
+const CreateBindingDialog = defineAsyncComponent(() => import("./lines/CreateBindingDialog.vue"));
+const plans = ref<PlanInfo[]>();
 const loading = ref(true);
 const saving = ref(false);
 const loadError = ref("");
@@ -82,12 +86,14 @@ async function load() {
   loading.value = true;
   loadError.value = "";
   try {
-    const [control, entryList, bindingList, exitList] = await Promise.all([
+    const [control, entryList, bindingList, exitList, plansList] = await Promise.all([
       apiClient.getControlPlane(),
       apiClient.listAccessEntries(),
       apiClient.listAccessEntryExitBindings(),
       apiClient.getExitEndpoints(),
+      apiClient.getAdminPlans().catch(() => undefined),
     ]);
+    plans.value = plansList;
     nodes.value = control.accessNodes;
     groups.value = control.lineGroups;
     entries.value = entryList;
@@ -134,18 +140,6 @@ async function createLine() {
   } finally {
     saving.value = false;
   }
-}
-function observedAt(value?: string) {
-  if (!value) return "未上报";
-  const date = new Date(value);
-  return Number.isFinite(date.getTime()) ? date.toLocaleString("zh-CN", { hour12: false }) : value;
-}
-function probeLabel(value?: string) {
-  return (
-    (
-      { healthy: "探测正常", degraded: "探测降级", unhealthy: "探测失败", offline: "探测离线", unknown: "未确认" } as Record<string, string>
-    )[value || "unknown"] || "未上报"
-  );
 }
 function editEntry(id: string) {
   router.push({ path: "/admin/access-entries", query: { entry: id } });
@@ -296,87 +290,8 @@ function editEntry(id: string) {
       <el-icon><ArrowRight /></el-icon
     ></RouterLink>
   </div>
-  <el-drawer v-model="drawerOpen" title="线路详情" size="520px">
-    <template v-if="selected"
-      ><div class="line-drawer-heading">
-        <span class="line-symbol"
-          ><el-icon><Connection /></el-icon
-        ></span>
-        <div>
-          <h2>{{ selected.displayName }}</h2>
-          <p>{{ selected.protocol }}</p>
-        </div>
-        <el-tag :type="selected.config.type">{{ selected.config.label }}</el-tag>
-      </div>
-      <el-alert v-if="selected.node?.configApplyError" type="error" :closable="false" show-icon :title="selected.node.configApplyError" />
-      <div class="line-drawer-route">
-        <div>
-          <small>客户端公布入口</small><strong>{{ selected.entryAddress }}</strong>
-        </div>
-        <el-icon><ArrowRight /></el-icon>
-        <div>
-          <small>处理节点</small><strong>{{ selected.accessNodeName }}</strong>
-        </div>
-        <el-icon><ArrowRight /></el-icon>
-        <div>
-          <small>出口地址</small><strong>{{ selected.exitAddress }}</strong><small>{{ selected.exitEndpointName || "未配置" }}</small>
-        </div>
-      </div>
-      <el-descriptions :column="1" border
-        ><el-descriptions-item label="入口名称">{{ selected.accessEntryName || "未配置" }}</el-descriptions-item
-        ><el-descriptions-item label="访问分组">{{
-          selected.memberships.map((g) => g.name).join("、") || "未加入分组"
-        }}</el-descriptions-item
-        ><el-descriptions-item label="节点心跳">{{ observedAt(selected.node?.lastHeartbeatAt) }}</el-descriptions-item
-        ><el-descriptions-item label="出口探测">{{ probeLabel(selected.exit?.lastProbeStatus) }}</el-descriptions-item
-        ><el-descriptions-item label="备注">{{ selected.remark || "—" }}</el-descriptions-item></el-descriptions
-      >
-      <p class="line-state-note">这里分别展示配置与探测状态；实际连通性仍以客户端连接结果为准。</p>
-      <div class="line-drawer-actions">
-        <el-button type="primary" @click="editEntry(selected.accessEntryId)">管理入口与绑定</el-button
-        ><el-button @click="router.push('/admin/line-groups')">分组授权</el-button>
-      </div></template
-    >
-    <el-empty v-else description="此线路已不存在，请刷新列表" />
-  </el-drawer>
-  <el-dialog v-model="createOpen" title="建立订阅线路" width="540px">
-    <p class="line-dialog-intro">选择现有入口和出口，建立一条用户可以订阅的线路。</p>
-    <el-alert
-      v-if="!availableEntries.length || !availableExits.length"
-      title="需要先准备已启用的入口和出口"
-      type="info"
-      :closable="false"
-      show-icon
-    />
-    <el-form label-position="top" class="line-create-form" @submit.prevent="createLine"
-      ><el-form-item label="线路名称" required
-        ><el-input v-model="form.name" placeholder="例如：日本 · 日常线路" maxlength="128" /></el-form-item
-      ><el-form-item label="接入入口" required
-        ><el-select v-model="form.entryId" placeholder="选择入口" filterable
-          ><el-option
-            v-for="entry in availableEntries"
-            :key="entry.id"
-            :value="entry.id"
-            :label="`${entry.name} · ${entry.accessNodeName}`" /></el-select></el-form-item
-      ><el-form-item label="出口线路" required
-        ><el-select v-model="form.exitId" placeholder="选择出口" filterable
-          ><el-option
-            v-for="exit in availableExits"
-            :key="exit.id"
-            :value="exit.id"
-            :label="exit.name || exit.resourceName" /></el-select></el-form-item
-    ></el-form>
-    <div class="line-dialog-links">
-      <el-button link type="primary" @click="router.push({ path: '/admin/access-entries', query: { action: 'create' } })"
-        >创建新入口</el-button
-      ><el-button link type="primary" @click="router.push('/admin/line-pool')">管理出口</el-button>
-    </div>
-    <template #footer
-      ><el-button @click="createOpen = false">取消</el-button
-      ><el-button type="primary" :loading="saving" :disabled="!form.entryId || !form.exitId" @click="createLine"
-        >建立线路</el-button
-      ></template
-    >
-  </el-dialog>
+  <LineDetailDiagnosticDrawer v-if="drawerOpen" v-model="drawerOpen" :selected="selected" :plans="plans" @edit="editEntry" />
+  <CreateBindingDialog v-if="createOpen" v-model="createOpen" :form="form" :available-entries="availableEntries"
+    :available-exits="availableExits" :saving="saving" @create="createLine" />
 </template>
 <style scoped src="../styles/lines-workspace.css"></style>

@@ -16,6 +16,7 @@ mod admin_entries;
 #[cfg(test)]
 mod admin_entries_tests;
 mod admin_exits;
+mod admin_exits_batch;
 mod admin_invites;
 #[cfg(test)]
 mod admin_invites_tests;
@@ -30,6 +31,8 @@ mod admin_nodes_reboot_tests;
 mod admin_nodes_tests;
 #[cfg(test)]
 mod admin_nodes_tls_tests;
+#[cfg(test)]
+mod admin_ops_tests;
 mod admin_plans;
 #[cfg(test)]
 mod admin_reset_password_tests;
@@ -40,6 +43,8 @@ mod admin_settings;
 mod admin_user_endpoint_tests;
 mod admin_users;
 mod agent;
+#[cfg(test)]
+mod agent_io_tests;
 mod agent_payload;
 mod alipay;
 mod audit;
@@ -63,7 +68,6 @@ mod entry_cdn_detect;
 mod epay;
 mod guards;
 mod operations;
-mod system_info;
 #[cfg(test)]
 mod operations_platform_metrics_tests;
 mod payment;
@@ -76,6 +80,7 @@ mod request_defaults;
 mod responses;
 mod routing;
 mod state;
+mod system_info;
 mod user;
 #[cfg(test)]
 mod user_password_endpoint_tests;
@@ -113,7 +118,6 @@ use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::fs as std_fs;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -344,6 +348,14 @@ pub fn app(state: AppState) -> Router {
             put(update_exit_resource),
         )
         .route(
+            "/api/admin/exit-endpoints/batch",
+            post(admin_exits_batch::create_batch),
+        )
+        .route(
+            "/api/admin/access-nodes/:access_node_id/domains/switch",
+            post(admin_exits_batch::switch_domain),
+        )
+        .route(
             "/api/admin/exit-endpoints",
             get(admin_exit_endpoints).post(create_exit_endpoint),
         )
@@ -392,6 +404,10 @@ pub fn app(state: AppState) -> Router {
         .route(
             "/api/admin/access-operations/settings",
             get(access_operations_settings).put(update_access_operations_settings),
+        )
+        .route(
+            "/api/admin/access-operations/alert-test",
+            post(test_alert_notification),
         )
         .route(
             "/api/admin/access-operations/probe",

@@ -2,6 +2,7 @@
 只处理本地文件，不执行 Docker 操作。错误码中不得拼接配置或进程输出。
 """
 import contextlib
+import base64
 import fcntl
 import hashlib
 import json
@@ -219,6 +220,25 @@ def state_from(base):
     return st
 
 
+def ops_key(base, *, create=False):
+    """密钥和数据库同处一棵快照树。禁止在已有密文的实例上悄悄补写新密钥。"""
+    directory = base / "data/secrets"
+    trusted_dir(base / "data")
+    trusted_dir(directory)
+    path = directory / "ops-key"
+    if not os.path.lexists(path):
+        require(create, "ops_key_missing")
+        atomic(path, secrets.token_urlsafe(32).encode(), replace=False)
+        path.chmod(0o400)
+        fsync(path)
+    private_file(path)
+    require(path.stat().st_size == 43, "ops_key_invalid")
+    raw = path.read_bytes()
+    require(re.fullmatch(rb"[A-Za-z0-9_-]{43}", raw)
+            and base64.urlsafe_b64encode(base64.urlsafe_b64decode(raw + b"=")) == raw + b"=",
+            "ops_key_invalid")
+
+
 def new_instance(base, bundle, port, url):
     rel = release_from(bundle)
     require(INSTANCE.fullmatch(base.name) and not base.exists() and not base.is_symlink(), "foreign_instance")
@@ -238,6 +258,7 @@ def new_instance(base, bundle, port, url):
                 os.chown(f, 70, -1)
             f.chmod(0o400)
             fsync(f)
+        ops_key(temp, create=True)
         atomic(temp / "handoff/bootstrap/password", secrets.token_urlsafe(32).encode())
         atomic(temp / "snapshot.key", secrets.token_bytes(32))
         keep_release(temp, bundle)

@@ -1,6 +1,6 @@
 <!-- 总览读取真实 summary 与节点状态，只展示日常决策所需信息，明细通过工作区下钻。 -->
 <script setup lang="ts">
-import { ArrowRight, Connection, Monitor, Plus, Refresh, SetUp, User } from "@element-plus/icons-vue";
+import { ArrowRight, Connection, MagicStick, Monitor, Plus, Refresh, SetUp, User } from "@element-plus/icons-vue";
 import { computed, onMounted, ref } from "vue";
 import PageHeader from "@/components/PageHeader.vue";
 import { apiClient, type OverviewSummary, type AccessNodeSummary } from "@/services/api";
@@ -98,6 +98,14 @@ function nodeState(node: AccessNodeSummary) {
             <p>从这里继续管理你的服务</p>
           </div>
         </header>
+        <RouterLink to="/admin/quick-setup" data-testid="overview-quick-setup">
+          <span class="overview-action-icon"><el-icon><MagicStick /></el-icon></span>
+          <div>
+            <strong>简易模式（快速配置）</strong>
+            <p>按步骤引导接入节点、建立线路、归入分组与套餐授权</p>
+          </div>
+          <el-icon><ArrowRight /></el-icon>
+        </RouterLink>
         <RouterLink to="/admin/lines"
           ><span class="overview-action-icon"
             ><el-icon><Connection /></el-icon

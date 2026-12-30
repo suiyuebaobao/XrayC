@@ -3,6 +3,7 @@
 //! 清理、运行态快照保留和出口组合探测排队策略，避免 API 进程承担
 //! 后台扫描职责。
 
+mod alerts;
 mod backups;
 
 use std::time::Duration;
@@ -32,7 +33,7 @@ async fn main() -> anyhow::Result<()> {
         .and_then(|value| value.parse::<i64>().ok())
         .unwrap_or(14);
     let backup_runner = DatabaseBackupRunner::from_env(database_url.clone());
-    let store = PgStore::connect(&database_url).await?;
+    let store = PgStore::connect_worker(&database_url).await?;
     store.migrate(&migrations_path).await?;
 
     let instance_id = store
@@ -50,6 +51,7 @@ async fn main() -> anyhow::Result<()> {
         "starting xrayc worker"
     );
     let mut tasks = JoinSet::<()>::new();
+    tasks.spawn(alerts::run(store.clone(), interval));
     for job in WorkerMaintenanceJob::ALL {
         let store = store.clone();
         tasks.spawn(async move {

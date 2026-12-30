@@ -51,6 +51,15 @@ impl PgStore {
         node_id: Uuid,
         report: NodeRuntimeMetricsReport,
     ) -> Result<(), DbError> {
+        let mut conn = self.pool.acquire().await?;
+        Self::record_node_runtime_metrics_on(&mut conn, node_id, report).await
+    }
+
+    pub(super) async fn record_node_runtime_metrics_on(
+        conn: &mut sqlx::PgConnection,
+        node_id: Uuid,
+        report: NodeRuntimeMetricsReport,
+    ) -> Result<(), DbError> {
         let cpu_pct_milli = report.cpu_pct_milli.clamp(0, CPU_PCT_MILLI_MAX);
         let mem_used_bytes = report.mem_used_bytes.max(0);
         let mem_total_bytes = report.mem_total_bytes.max(0);
@@ -77,7 +86,7 @@ impl PgStore {
         .bind(disk_used_bytes)
         .bind(disk_total_bytes)
         .bind(collected_at)
-        .execute(&self.pool)
+        .execute(&mut *conn)
         .await?;
         Ok(())
     }

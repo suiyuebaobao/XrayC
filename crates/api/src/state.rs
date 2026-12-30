@@ -58,12 +58,17 @@ pub(crate) enum RateLimitScope {
 
 impl Default for AppState {
     fn default() -> Self {
-        let store = MemoryStore::seeded();
+        Self::from_store(MemoryStore::seeded(), None)
+    }
+}
+
+impl AppState {
+    fn from_store(store: MemoryStore, pg: Option<PgStore>) -> Self {
         let traffic = TrafficService::new(store.clone());
         Self {
             store,
             traffic,
-            pg: None,
+            pg,
             jwt_secret: std::env::var("JWT_SECRET")
                 .unwrap_or_else(|_| "dev-jwt-secret-change-me".to_string()),
             access_token_ttl: Duration::seconds(env_duration_seconds(
@@ -83,10 +88,7 @@ impl Default for AppState {
 
 impl AppState {
     pub fn with_pg(pg: PgStore) -> Self {
-        Self {
-            pg: Some(pg),
-            ..Self::default()
-        }
+        Self::from_store(MemoryStore::default(), Some(pg))
     }
 
     pub(crate) fn auth_response_policy(&self) -> AuthResponsePolicy {

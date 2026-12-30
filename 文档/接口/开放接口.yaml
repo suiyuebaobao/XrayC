@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: XrayC V2 Control Plane API
-  version: 0.2.0
+  version: 0.3.0
   description: >
     XrayC V2 exposes public plan and subscription APIs, JWT user/admin APIs,
     and access-agent control plane APIs. This file is a compact route index,
@@ -57,7 +57,7 @@ paths:
       summary: Public enabled plans
       responses:
         "200":
-          description: Enabled non-deleted plans.
+          description: Enabled non-deleted plans ordered by default flag, sort weight, name and ID, including group authorizations and multipliers.
   /api/sales-landing:
     get:
       tags: [public]
@@ -77,7 +77,26 @@ paths:
             type: string
       responses:
         "200":
-          description: YAML subscription containing access lines only.
+          description: Single-user Clash/mihomo YAML containing authorized client entry parameters only.
+          headers:
+            profile-title:
+              schema: {type: string}
+            profile-update-interval:
+              schema: {type: integer}
+            Content-Disposition:
+              schema: {type: string}
+            subscription-userinfo:
+              description: Upload, download, total and expiry from the current subscription. A total of zero denotes an unlimited quota.
+              schema: {type: string}
+          content:
+            application/yaml:
+              schema: {type: string}
+        "400":
+          description: Query parameters are not supported.
+        "404":
+          description: Subscription token or account not available.
+        "422":
+          description: No available access lines.
   /api/deploy/artifacts/{artifact_name}:
     get:
       tags: [access-agent]
@@ -95,12 +114,20 @@ paths:
             pattern: "^[A-Za-z0-9._-]+$"
       responses:
         "200":
-          description: Binary artifact from the configured deploy artifact directory.
+          description: Regular file streamed asynchronously in chunks of at most 64 KiB.
+          headers:
+            Content-Length:
+              description: Size of the opened file in bytes.
+              schema: {type: integer, format: int64, minimum: 0}
+            Content-Disposition:
+              schema: {type: string}
           content:
             application/octet-stream:
               schema:
                 type: string
                 format: binary
+        "400":
+          description: Invalid artifact name.
         "401":
           description: Deploy artifact bearer token is missing or invalid.
         "404":
@@ -161,6 +188,9 @@ paths:
     get:
       tags: [user]
       summary: Current user subscription, subscription entries, and quota state
+      security:
+        - userBearer: []
+      description: Limited to the authenticated user. QR and client import use the same subscription URL locally.
       responses:
         "200":
           description: User subscription state.
@@ -703,6 +733,51 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AdminAccessLineSessionsEnvelope"
+  /api/admin/access-nodes/{accessNodeId}/domains/switch:
+    post:
+      tags: [admin]
+      summary: Atomically switch all entries using the source domain on this node
+      description: Validates all entries against the target domain, updates associated lines and marks this node dirty once. Does not modify public DNS.
+      security:
+        - adminBearer: []
+      parameters:
+        - name: accessNodeId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [from_domain_id, to_domain_id]
+              properties:
+                from_domain_id: {type: string, format: uuid}
+                to_domain_id: {type: string, format: uuid}
+      responses:
+        "200":
+          description: All entry and line changes committed. Agent application is verified separately.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success: {type: boolean}
+                  data:
+                    type: object
+                    required: [switched_entry_count, switched_line_count, to_domain]
+                    properties:
+                      switched_entry_count: {type: integer, minimum: 1}
+                      switched_line_count: {type: integer, minimum: 0}
+                      to_domain: {type: string}
+        "401":
+          description: Missing or invalid administrator authentication.
+        "403":
+          description: Administrator access required.
+        "422":
+          $ref: "#/components/responses/AdminOperationRejected"
   /api/admin/access-nodes/{accessNodeId}/local-exit-lines:
     post:
       tags: [admin]
@@ -819,9 +894,40 @@ paths:
     get:
       tags: [admin]
       summary: List access-entry exit binding nodes
+      security:
+        - adminBearer: []
       responses:
         "200":
-          description: Access-entry exit binding nodes.
+          description: Binding diagnostics include the current node-to-endpoint probe result, not a global endpoint check.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success: {type: boolean}
+                  data:
+                    type: object
+                    required: [access_entry_exit_bindings]
+                    properties:
+                      access_entry_exit_bindings:
+                        type: array
+                        items:
+                          type: object
+                          required: [id, access_entry_id, access_node_id, exit_endpoint_id, enabled, node_probe_status, probe_blocked]
+                          properties:
+                            id: {type: string, format: uuid}
+                            access_entry_id: {type: string, format: uuid}
+                            access_node_id: {type: string, format: uuid}
+                            exit_endpoint_id: {type: string, format: uuid}
+                            enabled: {type: boolean}
+                            node_probe_status:
+                              type: string
+                              nullable: true
+                              description: Effective probe status. Null means no result.
+                            probe_blocked:
+                              type: boolean
+                              description: True only for an offline combination when block_unhealthy_lines is enabled.
   /api/admin/access-entry-exit-bindings/{bindingId}:
     put:
       tags: [admin]
@@ -1000,6 +1106,54 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AdminCreatedIdEnvelope"
+  /api/admin/exit-endpoints/batch:
+    post:
+      tags: [admin]
+      summary: Create the selected upstream resources and endpoints in one transaction
+      description: Reuses single-item protocol and region checks. Rejects node-local exits. Item errors use one-based numbering. No partial creation.
+      security:
+        - adminBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items:
+                    $ref: "#/components/schemas/BatchExitEndpointItem"
+      responses:
+        "200":
+          description: IDs correspond to the submitted item order.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success: {type: boolean}
+                  data:
+                    type: object
+                    required: [created_count, endpoint_ids, resource_ids]
+                    properties:
+                      created_count: {type: integer, minimum: 1, maximum: 100}
+                      endpoint_ids:
+                        type: array
+                        items: {type: string, format: uuid}
+                      resource_ids:
+                        type: array
+                        items: {type: string, format: uuid}
+        "401":
+          description: Missing or invalid administrator authentication.
+        "403":
+          description: Administrator access required.
+        "422":
+          $ref: "#/components/responses/AdminOperationRejected"
   /api/admin/exit-endpoints/{id}:
     put:
       tags: [admin]
@@ -1084,20 +1238,6 @@ paths:
       responses:
         "200":
           description: Sales landing configuration saved.
-  /api/admin/field-encryption/status:
-    get:
-      tags: [admin]
-      summary: Inspect field encryption status and latest rotation job
-      responses:
-        "200":
-          description: Keyring status, sealed field counters, and latest redacted rotation job.
-  /api/admin/field-encryption/rotate:
-    post:
-      tags: [admin]
-      summary: Dry-run or execute field encryption key rotation
-      responses:
-        "200":
-          description: Redacted rotation job id, status, counters, and primary kid.
   /api/admin/audit-logs:
     get:
       tags: [admin]
@@ -1160,9 +1300,11 @@ paths:
     get:
       tags: [admin]
       summary: Read access operations settings
+      security:
+        - adminBearer: []
       responses:
         "200":
-          description: Access operations probe policy, traffic log retention, and database backup settings.
+          description: Probe, retention, backup and alert settings. Secrets are never returned.
           content:
             application/json:
               schema:
@@ -1170,6 +1312,8 @@ paths:
     put:
       tags: [admin]
       summary: Update access operations settings
+      security:
+        - adminBearer: []
       requestBody:
         required: true
         content:
@@ -1178,11 +1322,58 @@ paths:
               $ref: "#/components/schemas/AdminAccessOperationsSettings"
       responses:
         "200":
-          description: Access operations probe policy, traffic log retention, and database backup settings saved.
+          description: Operations settings saved with redacted alert channel configuration.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/AdminAccessOperationsSettingsEnvelope"
+        "401":
+          description: Missing or invalid administrator authentication.
+        "403":
+          description: Administrator access required.
+        "422":
+          $ref: "#/components/responses/AdminOperationRejected"
+  /api/admin/access-operations/alert-test:
+    post:
+      tags: [admin]
+      security:
+        - adminBearer: []
+      summary: Send one redacted test notification without storing request overrides
+      description: Send an empty object to test saved settings or supply temporary fields. This does not acknowledge production alerts.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  required: [alert_notification]
+                  properties:
+                    alert_notification:
+                      $ref: "#/components/schemas/AlertNotification"
+                - $ref: "#/components/schemas/AlertNotification"
+      responses:
+        "200":
+          description: The destination accepted the test notification.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success: {type: boolean}
+                  data:
+                    type: object
+                    required: [sent, channel]
+                    properties:
+                      sent: {type: boolean, enum: [true]}
+                      channel: {type: string, enum: [telegram, webhook]}
+        "401":
+          description: Missing or invalid administrator authentication.
+        "403":
+          description: Administrator access required.
+        "422":
+          $ref: "#/components/responses/AdminOperationRejected"
   /api/admin/access-operations/probe:
     post:
       tags: [admin]
@@ -1204,8 +1395,11 @@ paths:
     post:
       tags: [access-agent]
       summary: access-agent heartbeat and config pull
+      description: Token validation, versions, certificates, kernel and reboot results, and optional metrics commit together before configuration generation.
+      security:
+        - accessAgentBearer: []
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:
@@ -1213,10 +1407,38 @@ paths:
       responses:
         "200":
           description: Authorized users, config status, config, and probe tasks.
+        "400":
+          description: Missing or invalid node identifier.
+        "401":
+          description: Invalid node credentials. No telemetry written.
+        "422":
+          description: Invalid telemetry or task result.
   /api/agent/access/config-result:
     post:
       tags: [access-agent]
       summary: Report access-agent config apply result
+      description: >
+        Send the attempted version and a redacted result. Startup recovery failures
+        may omit the version when the journal cannot be decoded. Acceptance does
+        not imply that the desired configuration was successfully applied.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [success]
+              anyOf:
+                - required: [node_id]
+                - required: [access_node_id]
+              properties:
+                node_id: {type: string, format: uuid}
+                access_node_id: {type: string, format: uuid}
+                config_version: {type: string}
+                config_hash: {type: string}
+                desired_config_version: {type: string}
+                success: {type: boolean}
+                message: {type: string, nullable: true}
       responses:
         "200":
           description: Config result accepted.
@@ -1224,9 +1446,58 @@ paths:
     post:
       tags: [access-agent]
       summary: Report cumulative user traffic snapshots
+      description: Preflight the whole batch before processing. Stale references are discarded per item. Valid snapshots are billed by idempotent delta.
+      security:
+        - accessAgentBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/AccessAgentTrafficBatch"
+                - type: object
+                  description: Single cumulative report.
+                  required: [access_line_id, xray_user_key, uplink_total, downlink_total, collected_at]
+                  anyOf:
+                    - required: [access_node_id]
+                    - required: [node_id]
+                  properties:
+                    access_node_id: {type: string, format: uuid}
+                    node_id: {type: string, format: uuid}
+                    access_line_id: {type: string, format: uuid}
+                    xray_user_key: {type: string}
+                    uplink_total: {type: integer, minimum: 0}
+                    downlink_total: {type: integer, minimum: 0}
+                    collected_at: {type: string, format: date-time}
       responses:
         "200":
-          description: Snapshot batch accepted and billed by delta.
+          description: Batch results follow input order. A discarded item reports accepted=false and zero billed bytes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, accepted, data]
+                properties:
+                  success: {type: boolean}
+                  accepted: {type: boolean}
+                  data:
+                    oneOf:
+                      - $ref: "#/components/schemas/AccessAgentTrafficResult"
+                      - type: object
+                        required: [accepted, results]
+                        properties:
+                          accepted: {type: boolean}
+                          results:
+                            type: array
+                            items:
+                              $ref: "#/components/schemas/AccessAgentTrafficResult"
+        "400":
+          description: Invalid payload or out-of-range counters. No items in the malformed batch are written.
+        "401":
+          description: Missing or invalid agent authentication.
+        "422":
+          description: A non-discardable billing validation error occurred.
   /api/agent/access/metrics:
     post:
       tags: [access-agent]
@@ -1258,6 +1529,17 @@ paths:
         "503":
           description: Payment is currently paused.
 components:
+  responses:
+    AdminOperationRejected:
+      description: Validation or notification delivery failed.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [success, message]
+            properties:
+              success: {type: boolean, enum: [false]}
+              message: {type: string, description: Redacted error summary.}
   securitySchemes:
     userBearer:
       type: http
@@ -1838,6 +2120,26 @@ components:
           description: Legacy ownership values cannot be set through the generic exit-resource API.
         enabled:
           type: boolean
+    BatchExitEndpointItem:
+      type: object
+      additionalProperties: false
+      required: [resource_name, ownership, outbound_type, host, port]
+      properties:
+        resource_name: {type: string, minLength: 1, maxLength: 128}
+        name: {type: string, description: Defaults to resource_name.}
+        endpoint_name: {type: string, description: Alias for name. Do not send both fields.}
+        region_code: {type: string}
+        provider_name: {type: string}
+        ownership: {type: string, enum: [third_party, self_hosted]}
+        outbound_type:
+          type: string
+          enum: [socks, socks5, http, vless, trojan, shadowsocks, ss, hysteria, hy2, hysteria2]
+        host: {type: string, minLength: 1, maxLength: 255}
+        port: {type: integer, minimum: 1, maximum: 65535}
+        outbound_config: {type: object, additionalProperties: true, writeOnly: true}
+        stream_config: {type: object, additionalProperties: true, writeOnly: true}
+        probe_config: {type: object, additionalProperties: true, writeOnly: true}
+        enabled: {type: boolean, default: true}
     AdminExitEndpointCreateRequest:
       type: object
       required:
@@ -1943,9 +2245,29 @@ components:
         exit_endpoint_id:
           type: string
           format: uuid
+    AlertNotification:
+      type: object
+      additionalProperties: false
+      description: Empty secret fields preserve saved values. Explicit clear flags take precedence. Only configuration flags are returned.
+      properties:
+        enabled: {type: boolean, default: false}
+        channel: {type: string, enum: [telegram, webhook], default: telegram}
+        telegram_chat_id: {type: string, maxLength: 128}
+        telegram_bot_token: {type: string, maxLength: 256, writeOnly: true}
+        webhook_url:
+          type: string
+          maxLength: 2048
+          writeOnly: true
+          description: Public HTTPS only. Every resolved address must be public. Proxy forwarding and redirects are disabled.
+        clear_telegram_bot_token: {type: boolean, writeOnly: true, default: false}
+        clear_webhook_url: {type: boolean, writeOnly: true, default: false}
+        telegram_bot_token_configured: {type: boolean, readOnly: true}
+        webhook_url_configured: {type: boolean, readOnly: true}
     AdminAccessOperationsSettings:
       type: object
       properties:
+        alert_notification:
+          $ref: "#/components/schemas/AlertNotification"
         probe_policy:
           type: object
           properties:
@@ -2199,82 +2521,78 @@ components:
             runtime_metrics rather than this object.
     AccessAgentHeartbeatRequest:
       type: object
-      description: >
-        access-agent heartbeat request. Only fields relevant to monitoring are
-        documented here; node_metrics is optional and backward compatible (old
-        agents omit it).
+      anyOf:
+        - required: [node_id]
+        - required: [access_node_id]
       properties:
-        node_id:
-          type: string
-          format: uuid
-        agent_version:
-          type: string
-        kernel_connmark_available:
-          type: boolean
+        node_id: {type: string, format: uuid}
+        access_node_id: {type: string, format: uuid}
+        agent_version: {type: string, nullable: true}
+        xray_version: {type: string, nullable: true}
+        applied_config_hash: {type: string, nullable: true}
+        applied_config_version: {type: string, nullable: true}
+        tls_certificates:
+          type: array
+          items: {type: object}
+        tls_renew_result: {type: object, nullable: true}
+        kernel_connmark_available: {type: boolean, nullable: true}
+        kernel_upgrade_pending: {type: boolean, nullable: true}
+        reboot_result:
+          type: object
           nullable: true
-        kernel_upgrade_pending:
-          type: boolean
-          nullable: true
+          required: [request_id, status, message]
+          properties:
+            request_id: {type: string, format: uuid}
+            status: {type: string}
+            message: {type: string}
         node_metrics:
+          type: object
           nullable: true
-          description: >
-            Optional node runtime metrics sampled by the agent from the node
-            /proc (CPU/memory) and statvfs (disk). Stored in node_runtime_metrics
-            and surfaced as access_nodes[].runtime_metrics. Omitted by old agents;
-            the node then shows "not reported".
+          description: Optional runtime metrics. Older agents may omit this field.
           allOf:
             - $ref: "#/components/schemas/AccessAgentHeartbeatNodeMetrics"
     AccessAgentHeartbeatNodeMetrics:
       type: object
-      required: [cpu, memory, disk]
+      required: [cpu_pct_milli, mem_used_bytes, mem_total_bytes, disk_used_bytes, disk_total_bytes, collected_at_unix]
       properties:
-        cpu:
-          type: object
-          required: [pct_milli]
-          properties:
-            pct_milli:
-              type: integer
-              minimum: 0
-              maximum: 100000
-        memory:
-          type: object
-          required: [used_bytes, total_bytes, used_pct_milli, free_pct_milli]
-          properties:
-            used_bytes:
-              type: integer
-              format: int64
-            total_bytes:
-              type: integer
-              format: int64
-            used_pct_milli:
-              type: integer
-              minimum: 0
-              maximum: 100000
-            free_pct_milli:
-              type: integer
-              minimum: 0
-              maximum: 100000
-        disk:
-          type: object
-          required: [used_bytes, total_bytes, used_pct_milli, free_pct_milli, mount]
-          properties:
-            used_bytes:
-              type: integer
-              format: int64
-            total_bytes:
-              type: integer
-              format: int64
-            used_pct_milli:
-              type: integer
-              minimum: 0
-              maximum: 100000
-            free_pct_milli:
-              type: integer
-              minimum: 0
-              maximum: 100000
-            mount:
-              type: string
-              description: Mount point the agent sampled (e.g. "/").
+        cpu_pct_milli: {type: integer, minimum: 0, maximum: 100000}
+        mem_used_bytes: {type: integer, format: int64, minimum: 0}
+        mem_total_bytes: {type: integer, format: int64, minimum: 0}
+        disk_used_bytes: {type: integer, format: int64, minimum: 0}
+        disk_total_bytes: {type: integer, format: int64, minimum: 0}
+        collected_at_unix: {type: integer, format: int64}
+    AccessAgentTrafficBatch:
+      type: object
+      required: [snapshots]
+      anyOf:
+        - required: [node_id]
+        - required: [access_node_id]
+      properties:
+        node_id: {type: string, format: uuid}
+        access_node_id: {type: string, format: uuid}
+        applied_config_hash: {type: string}
+        applied_config_version: {type: string}
+        snapshots:
+          type: array
+          items:
+            type: object
+            required: [access_line_id, xray_user_key, uplink_bytes, downlink_bytes, captured_at_unix]
+            properties:
+              access_line_id: {type: string, format: uuid}
+              xray_user_key: {type: string, minLength: 1}
+              uplink_bytes: {type: integer, format: int64, minimum: 0}
+              downlink_bytes: {type: integer, format: int64, minimum: 0}
+              captured_at_unix: {type: integer, format: int64}
+    AccessAgentTrafficResult:
+      type: object
+      required: [accepted, baseline_only, delta_uplink, delta_downlink, billed_bytes, config_refresh_required]
+      properties:
+        accepted: {type: boolean}
+        baseline_only: {type: boolean}
+        delta_uplink: {type: integer, format: int64, minimum: 0}
+        delta_downlink: {type: integer, format: int64, minimum: 0}
+        billed_bytes: {type: integer, format: int64, minimum: 0}
+        config_refresh_required: {type: boolean}
     AdminAccessOperationsLedgerRankingEnvelope:
       type: object
       required:

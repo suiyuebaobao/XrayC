@@ -73,6 +73,8 @@ impl PgStore {
                         'id', b.id,
                         'access_entry_id', b.access_entry_id,
                         'access_entry_name', e.name,
+                        'node_probe_status', ps.effective_status,
+                        'probe_blocked', $1::boolean AND COALESCE(lower(ps.effective_status) = 'offline', false),
                         'access_node_id', e.access_node_id,
                         'access_node_name', n.name,
                         'exit_endpoint_id', b.exit_endpoint_id,
@@ -96,8 +98,12 @@ impl PgStore {
             JOIN exit_endpoints ee ON ee.id = b.exit_endpoint_id
             JOIN exit_resources er ON er.id = ee.exit_resource_id
             LEFT JOIN exit_pools ep ON ep.id = b.exit_pool_id
+            LEFT JOIN access_exit_probe_states ps
+              ON ps.access_node_id = e.access_node_id AND ps.exit_endpoint_id = b.exit_endpoint_id
             "#,
         )
+        // 仅管理端读取绑定的真实组合探测，使用与订阅生成完全相同的阻断策略。
+        .bind(self.subscription_blocks_unhealthy_lines().await?)
         .fetch_one(&self.pool)
         .await?;
         Ok(value)

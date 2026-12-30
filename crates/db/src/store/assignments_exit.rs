@@ -339,27 +339,4 @@ impl PgStore {
         tx.commit().await?;
         Ok(())
     }
-
-    pub(crate) async fn sync_assignments_for_active_users(&self) -> Result<(), DbError> {
-        let user_ids = sqlx::query_scalar::<_, Uuid>(
-            r#"
-            SELECT u.id
-            FROM users u
-            JOIN user_subscriptions s ON s.user_id = u.id
-            WHERE u.disabled = FALSE
-              AND s.active = TRUE
-              AND s.expires_at > now()
-            ORDER BY u.created_at ASC, u.id ASC
-            "#,
-        )
-        .fetch_all(&self.pool)
-        .await?;
-
-        for user_id in user_ids {
-            self.sync_user_access_line_assignments(user_id).await?;
-            self.sync_user_exit_assignments(user_id).await?;
-        }
-
-        Ok(())
-    }
 }

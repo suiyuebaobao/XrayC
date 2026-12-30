@@ -5,15 +5,16 @@
   摘要、节点卡片和各弹窗均拆到 views/access-lines 目录。
 -->
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
-import NodeOnboardingDialog from '@/views/access-lines/NodeOnboardingDialog.vue';
+import { defineAsyncComponent, computed, ref, watch } from 'vue';
 import PageHeader from '@/components/PageHeader.vue';
 import AccessLinesSummaryCards from '@/views/access-lines/AccessLinesSummaryCards.vue';
 import DeploymentTasksCard from '@/views/access-lines/DeploymentTasksCard.vue';
-import CreateAccessNodeDialog from '@/views/access-lines/CreateAccessNodeDialog.vue';
-import LocalExitLinesDialog from '@/views/access-lines/LocalExitLinesDialog.vue';
 import RelayNodeCard from '@/views/access-lines/RelayNodeCard.vue';
 import { useAccessLinesPage } from '@/views/access-lines/useAccessLinesPage';
+
+const NodeOnboardingDialog = defineAsyncComponent(() => import('@/views/access-lines/NodeOnboardingDialog.vue'));
+const CreateAccessNodeDialog = defineAsyncComponent(() => import('@/views/access-lines/CreateAccessNodeDialog.vue'));
+const LocalExitLinesDialog = defineAsyncComponent(() => import('@/views/access-lines/LocalExitLinesDialog.vue'));
 
 const {
   loading,
@@ -131,11 +132,12 @@ watch(onboardingOpen, (open) => {
     @delete="deleteRelayNode"
     @local-exit="openLocalExitLinesDialog"
     @renew-tls="renewNodeTls"
+    @changed="load"
     @reboot="rebootRelayNode"
   />
 
   <CreateAccessNodeDialog
-    v-if="nodeDialogMode === 'edit'"
+    v-if="nodeDialogOpen && nodeDialogMode === 'edit'"
     v-model="nodeDialogOpen"
     v-model:form="nodeForm"
     :mode="nodeDialogMode"
@@ -144,7 +146,7 @@ watch(onboardingOpen, (open) => {
   />
 
   <NodeOnboardingDialog
-    v-model="onboardingOpen"
+    v-if="onboardingOpen" v-model="onboardingOpen"
     v-model:node-form="nodeForm"
     v-model:install-form="oneClickInstallForm"
     :method="onboardingMethod"
@@ -157,7 +159,7 @@ watch(onboardingOpen, (open) => {
   />
 
   <LocalExitLinesDialog
-    v-model="localExitDialogOpen"
+    v-if="localExitDialogOpen" v-model="localExitDialogOpen"
     v-model:form="localExitForm"
     :node="localExitNode"
     :used-ports="localExitNodeUsedPorts"

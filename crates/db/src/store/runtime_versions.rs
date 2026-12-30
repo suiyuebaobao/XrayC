@@ -32,6 +32,16 @@ impl PgStore {
         agent: Option<&str>,
         xray: Option<&str>,
     ) -> Result<(), DbError> {
+        let mut conn = self.pool.acquire().await?;
+        Self::record_agent_versions_on(&mut conn, node, agent, xray).await
+    }
+
+    pub(super) async fn record_agent_versions_on(
+        conn: &mut sqlx::PgConnection,
+        node: Uuid,
+        agent: Option<&str>,
+        xray: Option<&str>,
+    ) -> Result<(), DbError> {
         let clean = |value: Option<&str>| {
             value
                 .map(|value| value.trim().chars().take(160).collect::<String>())
@@ -46,7 +56,7 @@ impl PgStore {
             xray_version=CASE WHEN $3::text IS NOT NULL THEN $3 WHEN $2::text IS NOT NULL AND agent_version<>$2 THEN '' ELSE xray_version END
             WHERE id=$1 AND (($2::text IS NOT NULL AND agent_version IS DISTINCT FROM $2)
                 OR ($3::text IS NOT NULL AND xray_version IS DISTINCT FROM $3))")
-            .bind(node).bind(agent).bind(xray).execute(&self.pool).await?;
+            .bind(node).bind(agent).bind(xray).execute(&mut *conn).await?;
         Ok(())
     }
 

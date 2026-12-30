@@ -93,6 +93,10 @@ pub(super) async fn maintain_lifecycle(
 pub(super) async fn maintain_auth(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> Result<WorkerMaintenanceResult, DbError> {
+    // 仅删除超过一天未更新的限流桶，不干扰当前窗口。
+    sqlx::query("DELETE FROM rate_limit_buckets WHERE updated_at <= now() - interval '1 day'")
+        .execute(&mut **tx)
+        .await?;
     // 刷新凭证保留已撤销记录 7 天，便于排查异常登录和退出行为。
     let expired_refresh_tokens = sqlx::query(
         r#"

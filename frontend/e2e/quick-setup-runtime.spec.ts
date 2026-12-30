@@ -134,7 +134,7 @@ test('简易模式：真实 API 串联、独立操作及既有成员授权保留
     await taskDialog(page, '加入分组');
     await expect(page.getByTestId('quick-group-target')).toContainText(expectedGroup.name);
     await expect(page.locator(`.quick-options input[value="${editedBinding.id}"]`)).toBeChecked();
-    await expect(page.locator(`.quick-options input[value="${editedBinding.id}"]`)).toBeDisabled();
+    await expect(page.locator(`.quick-options input[value="${editedBinding.id}"]`)).toBeEnabled();
     await page.getByTestId('quick-cancel-task').click();
     await atHome(page);
     expect(blockedOrigins, 'No requests left the isolated frontend/API origin').toEqual([]);
@@ -307,7 +307,7 @@ test('简易模式：真实 API 串联、独立操作及既有成员授权保留
   let plan = plans.find((item) => item.id === planId);
   expect(plan.line_groups.some((group: any) => group.line_group_id === groupId)).toBe(true);
 
-  // 既有套餐授权只追加组，不重置倍率、默认组或套餐内容。
+  // 保持已勾选的授权组，不重置倍率、默认组或套餐内容。
   await api(page, `/api/admin/plans/${planId}/line-groups`, 'PUT', {
     line_groups: [{ line_group_id: groupId, billing_multiplier: 2.5 }], default_line_group_id: groupId,
   });
@@ -474,7 +474,7 @@ test('简易模式：真实 API 串联、独立操作及既有成员授权保留
   await taskDialog(page, '加入分组');
   await expect(page.getByTestId('quick-group-target')).toContainText(expectedGroup.name);
   await expect(page.locator(`.quick-options input[value="${editedBinding.id}"]`)).toBeChecked();
-  await expect(page.locator(`.quick-options input[value="${editedBinding.id}"]`)).toBeDisabled();
+  await expect(page.locator(`.quick-options input[value="${editedBinding.id}"]`)).toBeEnabled();
   await page.getByTestId('quick-cancel-task').click();
   await atHome(page);
   expect(blockedOrigins, 'No requests left the isolated frontend/API origin').toEqual([]);

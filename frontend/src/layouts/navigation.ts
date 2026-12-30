@@ -10,7 +10,7 @@ export type Workspace = {
 
 export const adminWorkspaces: Workspace[] = [
   { id: "overview", label: "总览", icon: "DataBoard", section: "日常管理", path: "/overview", tabs: [] },
-  { id: "quick-setup", label: "简易模式", icon: "Connection", section: "日常管理", path: "/admin/quick-setup", tabs: [] },
+  { id: "quick-setup", label: "简易模式", icon: "MagicStick", section: "日常管理", path: "/admin/quick-setup", tabs: [] },
   {
     id: "lines",
     label: "线路",

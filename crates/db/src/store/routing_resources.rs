@@ -24,6 +24,15 @@ impl PgStore {
         &self,
         input: AdminExitResourceInput,
     ) -> Result<Uuid, DbError> {
+        let mut conn = self.pool.acquire().await?;
+        Self::create_resource_on(&mut conn, input).await
+    }
+
+    // 单条与批量共用同一层校验和插入。由调用方决定是否处于整批事务。
+    pub(super) async fn create_resource_on(
+        conn: &mut sqlx::PgConnection,
+        input: AdminExitResourceInput,
+    ) -> Result<Uuid, DbError> {
         let name = required_admin_text(&input.name, "出口资源名称", 128)?;
         let region_code = optional_admin_text(&input.region_code, 32);
         let provider_name = optional_admin_text(&input.provider_name, 128);
@@ -48,7 +57,7 @@ impl PgStore {
         .bind(provider_name)
         .bind(ownership)
         .bind(input.enabled)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *conn)
         .await?;
         Ok(id)
     }
@@ -170,9 +179,19 @@ impl PgStore {
         &self,
         input: AdminExitEndpointInput,
     ) -> Result<Uuid, DbError> {
+        let mut tx = self.pool.begin().await?;
+        let id = Self::create_endpoint_on(&mut tx, input, false).await?;
+        tx.commit().await?;
+        Ok(id)
+    }
+
+    pub(super) async fn create_endpoint_on(
+        conn: &mut sqlx::PgConnection,
+        input: AdminExitEndpointInput,
+        secure: bool,
+    ) -> Result<Uuid, DbError> {
         let outbound_type = validate_endpoint_type_name(&input.outbound_type)?;
-        self.ensure_exit_endpoint_resource_compatible(input.exit_resource_id, outbound_type)
-            .await?;
+        Self::check_endpoint_resource_on(conn, input.exit_resource_id, outbound_type).await?;
         let name = optional_admin_text(&input.name, 128);
         let host = if outbound_type == "direct" {
             optional_admin_text(&input.host, 255)
@@ -185,9 +204,17 @@ impl PgStore {
             ));
         }
         validate_exit_endpoint_protocol_config(outbound_type, &input.outbound_config)?;
-        let outbound_config = input.outbound_config;
-        let stream_config = input.stream_config;
-        let probe_config = input.probe_config;
+        // 旧单条路径保留原存储格式，新批量路径写入专用密文。
+        let protect = |data| {
+            if secure {
+                crate::ops_secrets::seal_exit(data)
+            } else {
+                Ok(data)
+            }
+        };
+        let outbound_config = protect(input.outbound_config)?;
+        let stream_config = protect(input.stream_config)?;
+        let probe_config = protect(input.probe_config)?;
         let id = sqlx::query_scalar::<_, Uuid>(
             r#"
             INSERT INTO exit_endpoints (
@@ -207,7 +234,7 @@ impl PgStore {
         .bind(stream_config)
         .bind(probe_config)
         .bind(input.enabled)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *conn)
         .await?;
         Ok(id)
     }
@@ -219,7 +246,7 @@ impl PgStore {
     ) -> Result<(), DbError> {
         let current = sqlx::query_as::<_, ExitEndpointUpdateRow>(
             r#"
-            SELECT exit_resource_id, outbound_type::text AS outbound_type, host, port, outbound_config
+            SELECT exit_resource_id, outbound_type::text AS outbound_type, host, port, outbound_config, stream_config, probe_config
             FROM exit_endpoints
             WHERE id = $1
             "#,
@@ -256,9 +283,16 @@ impl PgStore {
             ));
         }
         let exit_resource_id = input.exit_resource_id.unwrap_or(current.exit_resource_id);
-        self.ensure_exit_endpoint_resource_compatible(exit_resource_id, outbound_type)
-            .await?;
-        let current_outbound_config = current.outbound_config;
+        let mut tx = self.pool.begin().await?;
+        Self::check_endpoint_resource_on(&mut tx, exit_resource_id, outbound_type).await?;
+        let secure = [
+            &current.outbound_config,
+            &current.stream_config,
+            &current.probe_config,
+        ]
+        .into_iter()
+        .any(crate::ops_secrets::sealed_exit);
+        let current_outbound_config = crate::ops_secrets::open_exit(current.outbound_config)?;
         let next_outbound_config = input
             .outbound_config
             .clone()
@@ -275,10 +309,17 @@ impl PgStore {
         } else {
             None
         };
-        let stream_config = input.stream_config;
-        let probe_config = input.probe_config;
-
-        let mut tx = self.pool.begin().await?;
+        // 管理员编辑批量创建的出口时，未提交的字段沿用密文，已提交的凭据仍需加密。
+        let protect = |data: Option<Value>| {
+            if secure {
+                data.map(crate::ops_secrets::seal_exit).transpose()
+            } else {
+                Ok(data)
+            }
+        };
+        let outbound_config = protect(outbound_config)?;
+        let stream_config = protect(input.stream_config)?;
+        let probe_config = protect(input.probe_config)?;
         ensure_exit_resource_exists_in_tx(&mut tx, exit_resource_id).await?;
         mark_nodes_dirty_for_endpoint_in_tx(
             &mut tx,
@@ -344,16 +385,16 @@ impl PgStore {
         Ok(deleted)
     }
 
-    pub(crate) async fn ensure_exit_endpoint_resource_compatible(
-        &self,
+    async fn check_endpoint_resource_on(
+        conn: &mut sqlx::PgConnection,
         exit_resource_id: Uuid,
         outbound_type: &str,
     ) -> Result<(), DbError> {
         let (ownership, region_code) = sqlx::query_as::<_, (String, String)>(
-            "SELECT ownership, region_code FROM exit_resources WHERE id = $1",
+            "SELECT ownership, region_code FROM exit_resources WHERE id = $1 FOR SHARE",
         )
         .bind(exit_resource_id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *conn)
         .await?
         .ok_or_else(|| {
             DbError::InvalidAgentPayload(format!("出口资源不存在: {exit_resource_id}"))

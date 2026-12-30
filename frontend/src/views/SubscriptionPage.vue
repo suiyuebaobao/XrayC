@@ -4,14 +4,17 @@
   页面不得展示第三方出口真实地址或上游凭据。
 -->
 <script setup lang="ts">
-import { DocumentCopy, RefreshRight, Refresh } from '@element-plus/icons-vue';
+import { DocumentCopy, RefreshRight, Refresh, Cellphone, Lightning } from '@element-plus/icons-vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { computed, onMounted, ref } from 'vue';
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue';
 import { usePortalFeaturesStore } from '@/stores/portalFeatures';
 import { useSessionStore } from '@/stores/session';
 import PageHeader from '@/components/PageHeader.vue';
 import { apiClient, type SubscriptionInfo, type UserUsageSummary, type OrderInfo } from '@/services/api';
 
+import { clashImportUrl, serviceStatus, subscriptionQr } from './users/subscriptionStatus';
+
+const SubscriptionQrDialog = defineAsyncComponent(() => import('./users/SubscriptionQrDialog.vue'));
 const portal = usePortalFeaturesStore();
 const session = useSessionStore();
 const orders = ref<OrderInfo[]>([]);
@@ -26,17 +29,45 @@ const totalTraffic = computed(() => ({
   used: subscription.value?.trafficGb.used ?? 0,
   total: subscription.value?.trafficGb.total ?? 0,
 }));
-const totalPercent = computed(() => percent(totalTraffic.value.used, totalTraffic.value.total));
+const now = ref(Date.now());
+const expiryLabel = computed(() => {
+  const date = new Date(subscription.value?.expiresAt || '');
+  if (!Number.isFinite(date.getTime())) return '暂未提供';
+  return date.toLocaleString('zh-CN', {
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+  });
+});
+const clock = window.setInterval(() => { now.value = Date.now(); }, 60_000);
+onUnmounted(() => window.clearInterval(clock));
+const status = computed(() => subscription.value ? serviceStatus(subscription.value, now.value) : null);
+const clash = computed(() => clashImportUrl(subscription.value?.subscriptionUrl || ''));
+const qrOpen = ref(false);
+const qr = ref('');
+const qrFailed = ref(false);
+watch(() => subscription.value?.subscriptionUrl, async (url, _old, invalidate) => {
+  let active = true;
+  invalidate(() => { active = false; });
+  qr.value = '';
+  qrOpen.value = qrFailed.value = false;
+  if (!url) return;
+  try {
+    const image = await subscriptionQr(url);
+    if (active) qr.value = image;
+  } catch {
+    if (active) qrFailed.value = true;
+  }
+});
+
 const usageCards = computed(() => [
   {
     label: '累计真实流量',
     value: formatBytes(usage.value?.realBytes),
-    hint: `${formatGb(usage.value?.realGb)} GB`,
+    hint: `${formatGb(usage.value?.realGb)} GB 实际传输`,
   },
   {
     label: '累计扣费流量',
     value: formatBytes(usage.value?.billedBytes),
-    hint: `${formatGb(usage.value?.billedGb)} GB`,
+    hint: `${formatGb(usage.value?.billedGb)} GB 按套餐及分组倍率计费`,
   },
   {
     label: '套餐总流量已用',
@@ -85,8 +116,12 @@ async function copyUrl() {
     return;
   }
 
-  await navigator.clipboard.writeText(subscription.value.subscriptionUrl);
-  ElMessage.success('订阅链接已复制');
+  try {
+    await navigator.clipboard.writeText(subscription.value.subscriptionUrl);
+    ElMessage.success('订阅链接已复制');
+  } catch {
+    ElMessage.warning('请选中订阅链接手动复制');
+  }
 }
 
 async function resetToken() {
@@ -112,14 +147,6 @@ async function resetToken() {
   } finally {
     resetting.value = false;
   }
-}
-
-function percent(used = 0, total = 1) {
-  if (!Number.isFinite(total) || total <= 0) {
-    return 0;
-  }
-
-  return Math.min(100, Math.round((used / total) * 100));
 }
 
 function formatGb(value: number | null | undefined) {
@@ -161,45 +188,72 @@ function errorText(error: unknown, fallback: string) {
   </PageHeader>
 
   <el-skeleton v-if="loading" :rows="8" animated />
-  <template v-else-if="subscription">
-    <el-row :gutter="18">
-      <el-col :xs="24" :lg="9">
-        <el-card shadow="never" class="subscription-card">
-          <template #header>
-            <span>当前套餐</span> · <strong>{{ subscription.planName }}</strong>
-          </template>
-          <p>到期时间：{{ subscription.expiresAt }}</p>
-          <el-divider />
-          <span>总流量</span>
-          <el-progress :percentage="totalPercent" />
-          <p>{{ totalTraffic.total === -1 ? `${totalTraffic.used} GB / 不限流量` : `${totalTraffic.used} / ${totalTraffic.total} GB` }}</p>
-          <p>剩余流量：{{ totalTraffic.total === -1 ? '不限流量' : `${Math.max(0, totalTraffic.total - totalTraffic.used).toFixed(2)} GB` }}</p>
-        </el-card>
-      </el-col>
-
-      <el-col :xs="24" :lg="15">
-        <el-card shadow="never">
-          <template #header>订阅链接</template>
-          <el-input :model-value="subscription.subscriptionUrl" readonly size="large">
-            <template #append>
-              <el-button :icon="DocumentCopy" @click="copyUrl">复制</el-button>
-            </template>
-          </el-input>
-          <div class="subscription-actions">
-            <el-button :icon="RefreshRight" :loading="resetting" type="warning" plain @click="resetToken">
-              重置订阅链接
-            </el-button>
+  <template v-else-if="subscription && status">
+    <div class="service-grid">
+      <el-card shadow="never" class="subscription-card">
+        <header class="service-heading">
+          <strong>当前套餐 · {{ subscription.planName }}</strong>
+          <el-tag v-if="status.days !== null" :type="status.expiry" effect="light">
+            {{ status.days ? '剩余 ' + status.days + ' 天' : '已过期' }}
+          </el-tag>
+        </header>
+        <p class="muted">到期时间　<time :datetime="subscription.expiresAt || undefined">{{ expiryLabel }}</time></p>
+        <div class="service-heading quota">
+          <span>套餐总流量</span>
+          <strong>{{ formatGb(totalTraffic.used) }} / {{ totalTraffic.total === -1 ? '不限流量' : formatGb(totalTraffic.total) + ' GB' }}</strong>
+        </div>
+        <el-progress :percentage="status.percent" :status="status.progress" :stroke-width="10" />
+        <p class="muted">剩余流量　{{ totalTraffic.total === -1 ? '不限流量' : formatGb(Math.max(0, totalTraffic.total - totalTraffic.used)) + ' GB' }}</p>
+      </el-card>
+      <el-card shadow="never" class="import-card">
+        <div class="import-grid">
+          <div class="import-content">
+            <header class="service-heading">
+              <strong>订阅链接</strong>
+              <el-tag effect="plain">Clash / mihomo YAML</el-tag>
+            </header>
+            <el-input aria-label="个人订阅地址" :model-value="subscription.subscriptionUrl" readonly size="large" />
+            <div class="subscription-actions">
+              <el-button tag="a" type="primary" :icon="Lightning" :href="clash || undefined" :disabled="!clash" data-testid="clash-import">一键导入 Clash</el-button>
+              <el-button :icon="DocumentCopy" :disabled="!subscription.subscriptionUrl" @click="copyUrl">复制订阅链接</el-button>
+              <el-button :icon="RefreshRight" :loading="resetting" type="warning" plain @click="resetToken">重置订阅链接</el-button>
+            </div>
+            <p class="muted">电脑可直接唤起已安装的客户端。若未打开，请复制链接导入。</p>
           </div>
-          <p class="muted">
-            复制订阅链接后，在 Clash 或 mihomo 兼容客户端导入即可使用。
-          </p>
-        </el-card>
-      </el-col>
-    </el-row>
+          <button v-if="qr" class="qr-launch" type="button" data-testid="open-subscription-qr" @click="qrOpen = true">
+            <img :src="qr" alt="" width="106" height="106" />
+            <span><el-icon><Cellphone /></el-icon>手机扫码导入</span>
+          </button>
+          <span v-else-if="qrFailed" role="status">二维码生成失败，请复制链接。</span>
+        </div>
+      </el-card>
+    </div>
+    <SubscriptionQrDialog v-if="qrOpen" v-model="qrOpen" :image="qr" />
+
+    <section class="section-row" aria-label="订阅用量统计">
+      <el-alert
+        v-if="usageError"
+        :title="usageError"
+        type="warning"
+        show-icon
+        :closable="false"
+      />
+      <div v-else class="usage-metric-grid">
+        <article v-for="card in usageCards" :key="card.label" class="usage-metric">
+          <span>{{ card.label }}</span>
+          <strong>{{ card.value }}</strong>
+          <p>{{ card.hint }}</p>
+        </article>
+      </div>
+    </section>
 
     <el-card shadow="never" class="section-row">
       <template #header><span>可用节点</span> <el-tag size="small" effect="plain">{{ subscription.visibleLines.length }} 条</el-tag></template>
-      <el-table :data="subscription.visibleLines" stripe>
+      <el-alert v-if="status.reason" :type="status.expiry === 'danger' ? 'error' : 'warning'" :closable="false" show-icon :title="status.reason" data-testid="subscription-empty">
+        <RouterLink v-if="portal.features.redeem" class="resolve" to="/redeem">兑换套餐</RouterLink>
+        <RouterLink v-if="portal.features.plans" class="resolve" to="/plans">选择套餐</RouterLink>
+      </el-alert>
+      <el-table v-else :data="subscription.visibleLines" stripe>
         <el-table-column label="名称" min-width="160">
           <template #default="{ row }">
             <strong>{{ row.name }}</strong>
@@ -218,35 +272,6 @@ function errorText(error: unknown, fallback: string) {
       </el-table>
     </el-card>
 
-    <el-card shadow="never" class="section-row usage-history-card">
-      <template #header>
-        <div class="usage-history-card__header">
-          <span>订阅用量统计</span>
-          <el-tag effect="plain">累计用量</el-tag>
-        </div>
-      </template>
-
-      <p class="muted">
-        真实流量是实际传输用量；扣费流量按套餐及分组倍率计算。
-      </p>
-
-      <el-alert
-        v-if="usageError"
-        :title="usageError"
-        type="warning"
-        show-icon
-        :closable="false"
-      />
-      <div v-else class="usage-metric-grid">
-        <article v-for="card in usageCards" :key="card.label" class="usage-metric">
-          <span>{{ card.label }}</span>
-          <strong>{{ card.value }}</strong>
-          <p>{{ card.hint }}</p>
-        </article>
-      </div>
-
-
-    </el-card>
     <el-card v-if="portal.features.plans || portal.features.orders || portal.features.redeem || portal.features.invites" shadow="never" class="section-row">
       <template #header>账户服务</template>
       <el-space wrap>
@@ -262,8 +287,28 @@ function errorText(error: unknown, fallback: string) {
 </template>
 
 <style scoped>
-.subscription-actions {
-  margin-top: 12px;
+.service-grid { display:grid; gap:18px; grid-template-columns:minmax(0, 4fr) minmax(0, 6fr); }
+.service-grid :deep(.el-card__body) { padding:22px; }
+.service-heading, .subscription-actions { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+.service-heading { justify-content:space-between; font-size:16px; }
+.quota { margin:22px 0 10px; font-size:14px; }
+.import-grid { display:flex; align-items:center; justify-content:space-between; gap:20px; }
+.import-content { flex:1; min-width:0; }
+.import-content .service-heading { margin-bottom:14px; }
+.import-content .el-input :deep(.el-input__inner) { font-family:monospace; }
+.subscription-actions { margin-top:14px; }
+.subscription-actions :deep(.el-button) { margin:0; text-decoration:none; }
+.service-grid p { font-size:13px; line-height:1.6; margin:12px 0 0; }
+.qr-launch { cursor:pointer; flex:none; border:1px solid var(--border); border-radius:14px; padding:10px; background:var(--surface); color:var(--accent); }
+.qr-launch img { display:block; margin:0 auto 6px; }
+.qr-launch span { display:flex; gap:4px; justify-content:center; align-items:center; }
+.qr-launch:hover, .qr-launch:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.resolve { display:inline-block; color:var(--accent); margin:8px 14px 0 0; font-weight:600; }
+@media(max-width:1160px) { .service-grid { grid-template-columns:1fr; } }
+@media(max-width:680px) {
+  .import-grid { display:block; }
+  .qr-launch { width:100%; margin-top:12px; }
+  .qr-launch img { display:none; }
 }
 
 .node-group-meta {
@@ -274,33 +319,20 @@ function errorText(error: unknown, fallback: string) {
   font-weight: 500;
 }
 
-.usage-history-card {
-  overflow: hidden;
-  background: var(--surface);
-}
-
-.usage-history-card__header {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  align-items: center;
-}
-
 .usage-metric-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
   margin: 16px 0 18px;
 }
 
 .usage-metric {
   min-height: 132px;
+  overflow-wrap: anywhere;
   padding: 18px;
-  border: 1px solid rgba(15, 118, 110, 0.16);
-  border-radius: 22px;
-  background:
-    linear-gradient(160deg, rgba(255, 255, 255, 0.82), rgba(15, 118, 110, 0.08)),
-    rgba(255, 255, 255, 0.58);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: linear-gradient(156deg, var(--surface) 46%, var(--el-color-primary-light-9));
 }
 
 .usage-metric span,
@@ -319,14 +351,6 @@ function errorText(error: unknown, fallback: string) {
 
 .usage-metric p {
   margin: 0;
-}
-
-.usage-history-table {
-  margin-top: 8px;
-}
-
-.usage-empty {
-  padding-top: 8px;
 }
 
 @media (max-width: 900px) {

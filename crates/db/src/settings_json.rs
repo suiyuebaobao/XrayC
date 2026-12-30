@@ -212,6 +212,11 @@ pub(super) fn default_sales_landing_setting() -> Value {
 
 pub(super) fn default_access_operations_setting() -> Value {
     json!({
+        "alert_notification": {
+            "enabled":false,
+            "channel":"telegram",
+            "telegram_chat_id":""
+        },
         "probe_policy": {
             "exit_auto_failover_enabled": true,
             "exit_failure_threshold": 3,

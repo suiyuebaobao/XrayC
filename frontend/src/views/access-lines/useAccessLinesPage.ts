@@ -78,6 +78,7 @@ export function useAccessLinesPage() {
       return {
         ...node,
         lines: nodeLines,
+        entries: entries.value.filter(entry => entry.accessNodeId === node.id),
         boundLineNames,
         onlineUsers: sumNullable(nodeLines.map((line) => line.onlineUsers ?? line.runtimeOnlineUsers)),
         activeConnections: sumNullable(nodeLines.map((line) => line.runtimeActiveConnections)),

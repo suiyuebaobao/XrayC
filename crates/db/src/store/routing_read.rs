@@ -25,13 +25,7 @@ use xrayc_core::{AccessNode, StoreData};
 
 impl PgStore {
     pub async fn generate_subscription_yaml(&self, token: &str) -> Result<String, DbError> {
-        let user_id = self.user_id_for_subscription_token(token).await?;
-        self.sync_user_access_line_assignments(user_id).await?;
-        self.sync_user_exit_assignments(user_id).await?;
-        let data = self.load_store_data_for_user_assignments(user_id).await?;
-        let settings = self.subscription_settings_json().await?;
-        let options = SubscriptionOptions::from_json(&settings);
-        Ok(generate_clash_yaml_with_options(&data, token, &options)?)
+        Ok(self.generate_subscription_bundle(token).await?.yaml)
     }
 
     pub async fn first_access_line_id(&self) -> Result<Uuid, DbError> {
@@ -255,9 +249,9 @@ impl PgStore {
         let items = rows
             .into_iter()
             .map(|row| -> Result<Value, DbError> {
-                let outbound_config = row.outbound_config;
-                let stream_config = row.stream_config;
-                let probe_config = row.probe_config;
+                let outbound_config = crate::ops_secrets::open_exit(row.outbound_config)?;
+                let stream_config = crate::ops_secrets::open_exit(row.stream_config)?;
+                let probe_config = crate::ops_secrets::open_exit(row.probe_config)?;
                 Ok(json!({
                     "id": row.id,
                     "uuid": row.id,
@@ -299,7 +293,7 @@ impl PgStore {
         let value = operations_summary_json(&data);
         let mut value = self.attach_operations_runtime(value).await?;
         let backup_state = self.database_backup_state_json().await?;
-        attach_production_alerts(&data, &backup_state, &mut value);
+        super::production_alerts::attach_production_alerts(&data, &backup_state, &mut value);
         if let Some(object) = value.as_object_mut() {
             object.insert(
                 "settings".to_string(),
@@ -307,125 +301,5 @@ impl PgStore {
             );
         }
         Ok(value)
-    }
-}
-
-fn attach_production_alerts(data: &StoreData, backup_state: &Value, value: &mut Value) {
-    let mut alerts = Vec::new();
-    let now = Utc::now();
-    for node in data.access_nodes.values() {
-        if access_node_is_offline(node, now) {
-            alerts.push(json!({
-                "id": format!("access_node_offline:{}", node.id),
-                "kind": "access_node_offline",
-                "severity": "danger",
-                "resource_type": "access_node",
-                "resource_id": node.id,
-                "resource_name": node.name,
-                "title": format!("中转节点 {} 离线", node.name),
-                "message": "节点心跳超过 5 分钟未刷新或尚未上报心跳",
-                "detected_at": now
-            }));
-        }
-        append_tls_alerts(node, now, &mut alerts);
-    }
-
-    if backup_state
-        .get("last_status")
-        .or_else(|| backup_state.get("status"))
-        .and_then(Value::as_str)
-        .is_some_and(|status| matches!(status, "failed" | "error"))
-    {
-        alerts.push(json!({
-            "id": "database_backup_failed",
-            "kind": "database_backup_failed",
-            "severity": "danger",
-            "resource_type": "database_backup",
-            "resource_id": Value::Null,
-            "resource_name": "数据库备份",
-            "title": "数据库自动备份失败",
-            "message": backup_state
-                .get("last_error")
-                .or_else(|| backup_state.get("error_summary"))
-                .and_then(Value::as_str)
-                .unwrap_or("最近一次数据库备份失败"),
-            "detected_at": now
-        }));
-    }
-
-    let danger_count = alerts
-        .iter()
-        .filter(|alert| alert.get("severity").and_then(Value::as_str) == Some("danger"))
-        .count();
-    let warning_count = alerts
-        .iter()
-        .filter(|alert| alert.get("severity").and_then(Value::as_str) == Some("warning"))
-        .count();
-    let info_count = alerts.len().saturating_sub(danger_count + warning_count);
-    if let Some(object) = value.as_object_mut() {
-        object.insert("alerts".to_string(), json!(alerts));
-        object.insert(
-            "alert_summary".to_string(),
-            json!({
-                "danger_count": danger_count,
-                "warning_count": warning_count,
-                "info_count": info_count,
-                "total_count": danger_count + warning_count + info_count,
-                "generated_at": now
-            }),
-        );
-    }
-}
-
-fn access_node_is_offline(node: &AccessNode, now: DateTime<Utc>) -> bool {
-    if node.id.to_string() == "00000000-0000-0000-0000-000000000201"
-        && node.public_host == "access.example.test"
-    {
-        return false;
-    }
-    node.last_heartbeat_at
-        .map(|heartbeat_at| now.signed_duration_since(heartbeat_at) > Duration::minutes(5))
-        .unwrap_or(true)
-}
-
-fn append_tls_alerts(node: &AccessNode, now: DateTime<Utc>, alerts: &mut Vec<Value>) {
-    let Some(certificates) = node.tls_certificates.as_array() else {
-        return;
-    };
-    for certificate in certificates {
-        let status = certificate
-            .get("status")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown");
-        let severity = match status {
-            "expired" | "missing" | "invalid" => "danger",
-            "expiring" => "warning",
-            _ => continue,
-        };
-        let kind = match status {
-            "expired" => "ssl_certificate_expired",
-            "missing" => "ssl_certificate_missing",
-            "invalid" => "ssl_certificate_invalid",
-            "expiring" => "ssl_certificate_expiring",
-            _ => "ssl_certificate_warning",
-        };
-        let domain = certificate
-            .get("domain")
-            .and_then(Value::as_str)
-            .unwrap_or("未知域名");
-        alerts.push(json!({
-            "id": format!("{kind}:{}:{domain}", node.id),
-            "kind": kind,
-            "severity": severity,
-            "resource_type": "access_node",
-            "resource_id": node.id,
-            "resource_name": node.name,
-            "title": format!("SSL 证书异常：{domain}"),
-            "message": certificate
-                .get("error_summary")
-                .and_then(Value::as_str)
-                .unwrap_or("节点上报 SSL 证书状态异常"),
-            "detected_at": now
-        }));
     }
 }

@@ -23,8 +23,13 @@ use uuid::Uuid;
 
 impl PgStore {
     pub async fn list_plans(&self) -> Result<Vec<Plan>, DbError> {
-        let data = self.load_store_data().await?;
-        Ok(data.plans.into_values().collect())
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *tx)
+            .await?;
+        let plans = Self::read_public_plans(&mut tx).await?;
+        tx.commit().await?;
+        Ok(plans)
     }
 
     pub async fn admin_plans_json(&self) -> Result<Value, DbError> {

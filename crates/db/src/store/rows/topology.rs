@@ -148,6 +148,8 @@ pub(crate) struct ExitEndpointUpdateRow {
     pub(crate) host: String,
     pub(crate) port: i32,
     pub(crate) outbound_config: Value,
+    pub(crate) stream_config: Value,
+    pub(crate) probe_config: Value,
 }
 
 #[derive(Debug, FromRow)]

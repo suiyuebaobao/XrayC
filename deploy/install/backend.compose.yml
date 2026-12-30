@@ -4,9 +4,15 @@ services:
     restart: always
     command: ["xrayc-worker"]
     environment:
+      WORKER_DATABASE_MAX_CONNECTIONS: "${WORKER_DATABASE_MAX_CONNECTIONS:-5}"
+      DATABASE_ACQUIRE_TIMEOUT_SECONDS: "${DATABASE_ACQUIRE_TIMEOUT_SECONDS:-10}"
+      DATABASE_IDLE_TIMEOUT_SECONDS: "${DATABASE_IDLE_TIMEOUT_SECONDS:-300}"
+      XRAYC_OPS_ENCRYPTION_KEY_FILE: /run/ops-key
       DATABASE_URL: ${DATABASE_URL}
       MIGRATIONS_DIR: migrations
       XRAYC_ENV: production
+    volumes:
+      - "./secrets/ops-key:/run/ops-key:ro"
     healthcheck:
       test: ["CMD-SHELL", "tr '\\0' ' ' </proc/1/cmdline | grep -q xrayc-worker"]
       interval: 30s
@@ -19,6 +25,10 @@ services:
     depends_on: [worker]
     ports: ["${BACKEND_PORT:-8000}:3000"]
     environment:
+      DATABASE_MAX_CONNECTIONS: "${DATABASE_MAX_CONNECTIONS:-25}"
+      DATABASE_ACQUIRE_TIMEOUT_SECONDS: "${DATABASE_ACQUIRE_TIMEOUT_SECONDS:-10}"
+      DATABASE_IDLE_TIMEOUT_SECONDS: "${DATABASE_IDLE_TIMEOUT_SECONDS:-300}"
+      XRAYC_OPS_ENCRYPTION_KEY_FILE: /run/ops-key
       API_BIND: 0.0.0.0:3000
       DATABASE_URL: ${DATABASE_URL}
       XRAYC_ENV: production
@@ -32,6 +42,7 @@ services:
       # 监控中心平台指标:磁盘占用读宿主 FS 根(下方 / 只读挂到 /hostfs);/proc 容器内即宿主不挂。
       XRAYC_HOST_FS_ROOT: /hostfs
     volumes:
+      - "./secrets/ops-key:/run/ops-key:ro"
       # 只读挂宿主根目录,供平台指标 statvfs 读真实宿主磁盘占用(只读、不可写)。
       - "/:/hostfs:ro"
     healthcheck:

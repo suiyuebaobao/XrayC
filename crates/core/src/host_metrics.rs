@@ -11,6 +11,25 @@
 
 use std::io;
 
+#[cfg(target_os = "macos")]
+#[path = "host_metrics_macos.rs"]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::{read_cpu, read_memory};
+
+/// Linux 运行节点直接读取内核计数，不启动额外进程。
+#[cfg(not(target_os = "macos"))]
+pub fn read_cpu() -> Option<ProcStatSample> {
+    parse_proc_stat(&std::fs::read_to_string("/proc/stat").ok()?)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn read_memory() -> Option<(u64, u64)> {
+    Some(parse_proc_meminfo(
+        &std::fs::read_to_string("/proc/meminfo").ok()?,
+    ))
+}
+
 /// `/proc/stat` 第一行解析出的 CPU 累计时间样本(各档位为内核 jiffies 累计值)。
 /// busy = total - (idle + iowait),两次样本作差算占用率,与上游 `/proc/stat` 口径一致。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -40,10 +40,12 @@ use xrayc_core::{
 use xrayc_xray_config::{AccessConfig as XrayAccessConfig, AccessProtocol as XrayAccessProtocol};
 
 mod admin_read_models;
+mod alert_transport;
 mod audit_sanitize;
 pub mod cloudflare_ranges;
 mod heartbeat_read_model;
 mod helpers;
+mod ops_secrets;
 mod protocol_guardrails;
 mod read_models;
 mod settings_backup_json;
@@ -96,11 +98,13 @@ pub(crate) use settings_backup_json::{
 pub(crate) use settings_payment_json::{
     default_payment_setting, public_payment_settings, PAYMENT_WRITE_ONLY_PATHS,
 };
+pub use store::agent_heartbeat_write::HeartbeatTelemetry;
 pub(crate) use store::json_util::merge_json;
 pub use store::node_metrics::NodeRuntimeMetricsReport;
 pub(crate) use store::probes::AccessProbePolicy;
 pub(crate) use store::rows::*;
 pub use store::security::agent_token_hash;
+pub use store::subscription_targeted::SubscriptionBundle;
 pub use subscription_read_models::{
     user_subscription_json, user_subscription_json_for_user,
     user_subscription_json_for_user_with_probe_policy,
@@ -210,6 +214,10 @@ pub enum DbError {
 #[derive(Debug, Clone)]
 pub struct PgStore {
     pool: PgPool,
+    // 克隆的仓库共享同一连接池、只读拓扑和全局授权协调器，不跨数据库共享。
+    topology: std::sync::Arc<store::subscription_targeted::TopologyCache>,
+    assignment_sync:
+        std::sync::Arc<tokio::sync::Mutex<Option<store::assignments_batch::SyncStamp>>>,
 }
 
 #[cfg(test)]

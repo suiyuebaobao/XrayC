@@ -45,6 +45,10 @@ services:
         fi
         exec xrayc-api
     environment:
+      DATABASE_MAX_CONNECTIONS: "${DATABASE_MAX_CONNECTIONS:-25}"
+      DATABASE_ACQUIRE_TIMEOUT_SECONDS: "${DATABASE_ACQUIRE_TIMEOUT_SECONDS:-10}"
+      DATABASE_IDLE_TIMEOUT_SECONDS: "${DATABASE_IDLE_TIMEOUT_SECONDS:-300}"
+      XRAYC_OPS_ENCRYPTION_KEY_FILE: /run/ops-key
       API_BIND: "0.0.0.0:3000"
       XRAYC_ENV: production
       MIGRATIONS_DIR: /app/migrations
@@ -56,6 +60,7 @@ services:
       XRAYC_PAYMENT_ENABLED: "false"
       XRAYC_BACKUP_SSH_KEY_DIR: /var/lib/xrayc/backup_ssh
     volumes:
+      - "${XRC_DATA:?}/secrets/ops-key:/run/ops-key:ro"
       - "${XRC_DATA:?}/secrets/app-db:/run/app-db:ro"
       - "${XRC_DATA:?}/secrets/api-jwt:/run/api-jwt:ro"
       - "${XRC_BOOT:?}:/run/bootstrap:ro"
@@ -78,12 +83,17 @@ services:
         export DATABASE_URL="postgres://xrayc:$$(cat /run/app-db)@postgres:5432/xrayc"
         exec xrayc-worker
     environment:
+      WORKER_DATABASE_MAX_CONNECTIONS: "${WORKER_DATABASE_MAX_CONNECTIONS:-5}"
+      DATABASE_ACQUIRE_TIMEOUT_SECONDS: "${DATABASE_ACQUIRE_TIMEOUT_SECONDS:-10}"
+      DATABASE_IDLE_TIMEOUT_SECONDS: "${DATABASE_IDLE_TIMEOUT_SECONDS:-300}"
+      XRAYC_OPS_ENCRYPTION_KEY_FILE: /run/ops-key
       XRAYC_ENV: production
       MIGRATIONS_DIR: /app/migrations
       WORKER_TICK_SECONDS: "60"
       DATABASE_BACKUP_DIR: /backups
       XRAYC_BACKUP_SSH_KEY_DIR: /var/lib/xrayc/backup_ssh
     volumes:
+      - "${XRC_DATA:?}/secrets/ops-key:/run/ops-key:ro"
       - "${XRC_DATA:?}/secrets/app-db:/run/app-db:ro"
       - "${XRC_DATA:?}/backup-ssh:/var/lib/xrayc/backup_ssh"
       - "${XRC_BACKUPS:?}:/backups"

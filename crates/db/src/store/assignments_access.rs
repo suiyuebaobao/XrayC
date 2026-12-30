@@ -21,6 +21,8 @@ use std::cmp::Ordering;
 use uuid::Uuid;
 
 impl PgStore {
+    // 仅作为等价性测试基线，生产订阅不得全表加载。
+    #[cfg(test)]
     pub(crate) async fn load_store_data_for_user_assignments(
         &self,
         user_id: Uuid,
@@ -41,6 +43,7 @@ impl PgStore {
         Ok(data)
     }
 
+    #[cfg(test)]
     pub(crate) async fn user_access_line_assignments(
         &self,
         user_id: Uuid,

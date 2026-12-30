@@ -176,6 +176,9 @@ export function normalizeAccessEntry(value: unknown): AccessEntrySummary {
 export function normalizeAccessEntryExitBinding(value: unknown): AccessEntryExitBindingSummary {
   const data = recordValue(value);
   return {
+    nodeProbeStatus: stringValue(data.nodeProbeStatus ?? data.node_probe_status),
+    probeBlocked: typeof (data.probeBlocked ?? data.probe_blocked) === 'boolean'
+      ? booleanValue(data.probeBlocked ?? data.probe_blocked) : undefined,
     id: stringValue(data.id),
     accessEntryId: stringValue(data.accessEntryId ?? data.access_entry_id),
     accessEntryName: stringValue(data.accessEntryName ?? data.access_entry_name),

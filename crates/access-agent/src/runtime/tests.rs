@@ -2,6 +2,9 @@
 //! 具体用例按配置应用、指标会话、探测和测试支撑拆到子模块，便于
 //! 控制单文件规模，并验证拆分不改变原有行为。
 
+mod commit_faults;
+#[cfg(target_os = "linux")]
+mod commit_linux;
 mod config;
 mod config_failure_summary;
 mod config_limiter;

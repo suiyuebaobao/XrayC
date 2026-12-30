@@ -1,13 +1,5 @@
-//! 运营观测模块。
-//! 本文件由原 API 入口按路由域拆分而来。
-//! 只移动 handler 与相关 helper，不改变路由、字段和状态码。
-//! 模块保持 crate 内可见，供 lib.rs 路由装配使用。
-//! 响应体、cookie、token 与审计摘要沿用原实现。
-//! 数据库访问仍通过既有 PgStore 方法完成。
-//! 内存模式回退逻辑保持原有分支。
-//! 新增代码控制在 500 行以内便于审阅。
-//! 中文注释位于文件前十行满足仓库约束。
-//! 请勿在此写入部署主机、密钥或其它敏感信息。
+//! 后台运营观测、监控设置和通知试发。先核对管理员身份，再调用同一份 PgStore。
+//! 响应及审计只允许输出测试结果，严禁记录通道密钥、正文和地址。
 
 use super::*;
 use serde::Deserialize;
@@ -69,7 +61,40 @@ pub(crate) async fn update_access_operations_settings(
             .await;
             Json(serde_json::json!({"success": true, "data": data})).into_response()
         }
-        Err(err) => unprocessable(err).into_response(),
+        Err(err) => admin_exits_batch::operation_error(err),
+    }
+}
+
+/// 只验证当前通道，不持久化测试请求。审计摘要只包含发送结果。
+pub(crate) async fn test_alert_notification(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
+    let (pg, claims) = match require_admin_pg_with_claims(&state, &headers).await {
+        Ok(value) => value,
+        Err(response) => return *response,
+    };
+    let result = pg.test_alert_notification(body).await;
+    record_admin_audit_with_result(
+        pg,
+        &claims,
+        &headers,
+        AdminAuditRecord {
+            action: "access_operations.alert_test",
+            resource_type: "site_settings",
+            resource_id: None,
+            request_summary: serde_json::json!({"sent":result.is_ok()}),
+            result: if result.is_ok() { "success" } else { "failed" },
+        },
+    )
+    .await;
+    match result {
+        Ok(channel) => {
+            Json(serde_json::json!({"success":true,"data":{"sent":true,"channel":channel}}))
+                .into_response()
+        }
+        Err(error) => admin_exits_batch::operation_error(error),
     }
 }
 
@@ -212,30 +237,19 @@ struct HostMetrics {
 /// 磁盘按 XRAYC_HOST_FS_ROOT(默认 /hostfs)statvfs,/hostfs 不存在则 host_mounted=false 回退 /。
 /// 任一项读取失败按软失败处理(置 0),不让一次系统调用异常拖垮整个端点。
 async fn collect_host_metrics() -> HostMetrics {
-    use xrayc_core::host_metrics::{
-        cpu_pct_milli, parse_proc_meminfo, parse_proc_stat, statvfs_usage,
-    };
+    use xrayc_core::host_metrics::{cpu_pct_milli, read_cpu, read_memory, statvfs_usage};
 
     // CPU:两次 /proc/stat 短间隔采样(150ms)作差;任一样本读失败按 0 占用兜底。
-    let cpu_pct_milli = match std::fs::read_to_string("/proc/stat")
-        .ok()
-        .and_then(|text| parse_proc_stat(&text))
-    {
+    let cpu_pct_milli = match read_cpu() {
         Some(prev) => {
             tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-            std::fs::read_to_string("/proc/stat")
-                .ok()
-                .and_then(|text| parse_proc_stat(&text))
-                .map(|cur| cpu_pct_milli(prev, cur))
-                .unwrap_or(0)
+            read_cpu().map(|cur| cpu_pct_milli(prev, cur)).unwrap_or(0)
         }
         None => 0,
     };
 
     // 内存:解析 /proc/meminfo;读失败按 (0,0) 兜底。
-    let (mem_used_bytes, mem_total_bytes) = std::fs::read_to_string("/proc/meminfo")
-        .map(|text| parse_proc_meminfo(&text))
-        .unwrap_or((0, 0));
+    let (mem_used_bytes, mem_total_bytes) = read_memory().unwrap_or((0, 0));
 
     // 磁盘:host FS 根优先 /hostfs(部署挂 / 进来),不存在则 host_mounted=false 回退 /。
     let host_fs_root =

@@ -90,14 +90,29 @@ test('普通用户 no-mock 运行时页面使用真实后端数据', async ({ pa
   await expect(page.getByText('订阅链接', { exact: true })).toBeVisible();
   await expectVisibleText(page, subscription.planName);
   if (subscription.expiresAt) {
-    await expectVisibleText(page, `到期时间：${subscription.expiresAt}`);
+    await expect(page.locator('.subscription-card time')).toHaveAttribute('datetime', subscription.expiresAt);
+    await expect(page.locator('.subscription-card time')).toHaveText(/\d{4}.*\d{2}:\d{2}/);
   }
   await expectVisibleText(
     page,
-    `${subscription.trafficGb.used} / ${subscription.trafficGb.total} GB`,
+    `${subscription.trafficGb.used.toFixed(2)} / ${subscription.trafficGb.total === -1 ? '不限流量' : subscription.trafficGb.total.toFixed(2) + ' GB'}`,
   );
   if (subscription.token) {
-    await expect(page.locator('.el-card').filter({ hasText: '订阅链接' }).locator('input')).not.toHaveValue('');
+    const input = page.locator('.import-card input');
+    await expect(input).not.toHaveValue('');
+    // 比较布尔值，失败日志不得包含用户订阅地址、二维码或凭据。
+    const link = await page.getByTestId('clash-import').getAttribute('href');
+    expect(link === 'clash://install-config?url=' + encodeURIComponent(await input.inputValue()) + '&name=XrayC').toBe(true);
+    const scan = page.getByTestId('open-subscription-qr');
+    await expect(scan).toBeVisible();
+    await scan.click();
+    const dialog = page.getByRole('dialog', {name: '手机扫码导入'});
+    await expect(dialog).toBeVisible();
+    expect(await dialog.locator('img').evaluate(el => el.src.startsWith('data:image/png;base64,') && el.naturalWidth >= 400)).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(page.locator('.usage-metric-grid article')).toHaveCount(3);
+    expect(await page.locator('.usage-metric-grid').evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length)).toBe(3);
   }
   await expect(page.getByText('可用节点', { exact: true })).toBeVisible();
   await assertSubscriptionLines(page, subscription);

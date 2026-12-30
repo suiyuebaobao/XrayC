@@ -17,12 +17,18 @@ services:
     restart: always
     command: ["xrayc-worker"]
     environment:
+      WORKER_DATABASE_MAX_CONNECTIONS: "${WORKER_DATABASE_MAX_CONNECTIONS:-5}"
+      DATABASE_ACQUIRE_TIMEOUT_SECONDS: "${DATABASE_ACQUIRE_TIMEOUT_SECONDS:-10}"
+      DATABASE_IDLE_TIMEOUT_SECONDS: "${DATABASE_IDLE_TIMEOUT_SECONDS:-300}"
+      XRAYC_OPS_ENCRYPTION_KEY_FILE: /run/ops-key
       DATABASE_URL: "postgres://xrayc:${POSTGRES_PASSWORD}@postgres:5432/xrayc"
       MIGRATIONS_DIR: migrations
       XRAYC_ENV: production
     depends_on:
       postgres:
         condition: service_healthy
+    volumes:
+      - "./secrets/ops-key:/run/ops-key:ro"
     healthcheck:
       test: ["CMD-SHELL", "tr '\\0' ' ' </proc/1/cmdline | grep -q xrayc-worker"]
       interval: 30s
@@ -33,6 +39,10 @@ services:
     restart: always
     command: ["xrayc-api"]
     environment:
+      DATABASE_MAX_CONNECTIONS: "${DATABASE_MAX_CONNECTIONS:-25}"
+      DATABASE_ACQUIRE_TIMEOUT_SECONDS: "${DATABASE_ACQUIRE_TIMEOUT_SECONDS:-10}"
+      DATABASE_IDLE_TIMEOUT_SECONDS: "${DATABASE_IDLE_TIMEOUT_SECONDS:-300}"
+      XRAYC_OPS_ENCRYPTION_KEY_FILE: /run/ops-key
       API_BIND: 0.0.0.0:3000
       DATABASE_URL: "postgres://xrayc:${POSTGRES_PASSWORD}@postgres:5432/xrayc"
       XRAYC_ENV: production
@@ -54,6 +64,7 @@ services:
       timeout: 5s
       retries: 10
     volumes:
+      - "./secrets/ops-key:/run/ops-key:ro"
       # 只读挂宿主根目录,供平台指标 statvfs 读真实宿主磁盘占用(只读、不可写)。
       - "/:/hostfs:ro"
   caddy:

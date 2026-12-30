@@ -4,6 +4,7 @@
 // 不确定的字段会保留为空并返回警告，由管理员人工确认。
 // 后续扩展新协议时，应先加解析测试再扩展这里的映射规则。
 
+import { parseDocument } from 'yaml';
 import type { ExitEndpointConfig, ThirdPartyExitEndpointOutboundType } from '@/services/api';
 
 export type ParsedThirdPartyLine = {
@@ -29,97 +30,65 @@ type LooseRecord = Record<string, unknown>;
 
 const uriPattern = /\b(vless|trojan|ss|hysteria2|hy2|socks5?|http|https):\/\/[^\s'"<>]+/gi;
 
+const MAX_INPUT = 512 * 1024;
+
 export function parseThirdPartyLines(raw: string): ParseThirdPartyLinesResult {
+  if (raw.length > MAX_INPUT || new TextEncoder().encode(raw).length > MAX_INPUT) {
+    return { lines: [], errors: ['粘贴内容不能超过 512 KiB，请分批导入。'] };
+  }
   const text = raw.trim();
-  if (!text) {
-    return { lines: [], errors: [] };
-  }
-
-  const parsers = [parseJsonInput, parseYamlInput, parseUriInput, parsePlainTextInput];
-  for (const parser of parsers) {
-    const lines = parser(text);
-    if (lines.length > 0) {
-      return { lines, errors: [] };
-    }
-  }
-
-  return { lines: [], errors: ['未识别到可导入的线路，请检查格式或手动填写。'] };
-}
-
-function parseJsonInput(text: string) {
+  if (!text) return { lines: [], errors: [] };
+  const lines: ParsedThirdPartyLine[] = [], errors: string[] = [];
+  const push = (line: ParsedThirdPartyLine | null, index: number) => {
+    if (line) lines.push(line);
+    else errors.push('第 ' + (index + 1) + ' 条未识别，请核对协议、主机和端口。');
+  };
   try {
-    const value = JSON.parse(text) as unknown;
-    const records = Array.isArray(value)
-      ? value
-      : Array.isArray(record(value).outbounds)
-        ? record(value).outbounds as unknown[]
-        : [value];
-    return records.map(recordToLine).filter(isParsedLine);
-  } catch {
-    return [];
-  }
-}
-
-function parseYamlInput(text: string) {
-  if (!/^\s*(proxies\s*:|-\s*name\s*:|name\s*:)/m.test(text)) {
-    return [];
-  }
-  const blocks: LooseRecord[] = [];
-  let current: LooseRecord | null = null;
-  let nestedKey = '';
-  for (const line of text.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed === 'proxies:') {
-      continue;
-    }
-    const listItem = trimmed.match(/^-\s*(.*)$/);
-    if (listItem) {
-      if (current) {
-        blocks.push(current);
+    if (/^(?:[{[]|[\w-]+\s*:($|\s)|-\s+[{a-z])/im.test(text)
+        && !/^(?:vless|trojan|ss|hysteria2|hy2|socks5?|https?):\/\//i.test(text)) {
+      let value: unknown;
+      try {
+        value = JSON.parse(text);
+      } catch {
+        // 禁止别名展开、隐式类型转换与解析器日志，避免上游凭据被写入开发者控制台。
+        const inline = !text.includes('\n') && !text.startsWith('{') && /^name\s*:.*,\s*type\s*:/i.test(text);
+        const doc = parseDocument(inline ? '{' + text + '}' : text, {
+          schema: 'failsafe', logLevel: 'silent', prettyErrors: false, strict: true,
+        });
+        if (doc.errors.length || doc.warnings.length) throw new Error();
+        value = doc.toJS({ maxAliasCount: 0 });
       }
-      current = {};
-      nestedKey = '';
-      parseYamlPair(current, listItem[1], nestedKey);
-      continue;
+      const root = record(value);
+      const rows = Array.isArray(value) ? value : root.proxies ?? root.outbounds;
+      if (Array.isArray(rows)) rows.forEach((row, i) => push(recordToLine(row), i));
+      else {
+        const candidate = recordToLine(value);
+        if (candidate) lines.push(candidate);
+        else if (!root.proxies && !root.outbounds) lines.push(...parsePlainTextInput(text));
+      }
+    } else {
+      const uris = [...text.matchAll(uriPattern)];
+      if (uris.length) uris.forEach(([uri], i) => push(uriToLine(uri), i));
+      else lines.push(...parsePlainTextInput(text));
     }
-    if (!current) {
-      current = {};
-    }
-    const keyOnly = trimmed.match(/^([A-Za-z0-9_-]+)\s*:\s*$/);
-    if (keyOnly) {
-      nestedKey = keyOnly[1];
-      current[nestedKey] = record(current[nestedKey]);
-      continue;
-    }
-    parseYamlPair(current, trimmed, nestedKey);
+  } catch {
+    return { lines: [], errors: ['配置格式不正确或使用了不支持的 YAML 引用，请核对后再导入。'] };
   }
-  if (current) {
-    blocks.push(current);
-  }
-  return blocks.map(recordToLine).filter(isParsedLine);
+  if (!lines.length && !errors.length) errors.push('未识别到可导入的线路，请检查格式或手动填写。');
+  return { lines, errors };
 }
 
-function parseYamlPair(target: LooseRecord, text: string, nestedKey: string) {
-  const pair = text.match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
-  if (!pair) {
-    return;
-  }
-  const key = pair[1];
-  const value = parseScalar(pair[2]);
-  if (nestedKey && target[nestedKey] && typeof target[nestedKey] === 'object') {
-    (target[nestedKey] as LooseRecord)[key] = value;
-    return;
-  }
-  target[key] = value;
-}
-
-function parseUriInput(text: string) {
-  const uris = [...text.matchAll(uriPattern)].map((match) => match[0]);
-  return uris.map(uriToLine).filter(isParsedLine);
+function decodeBase64(text: string) {
+  const value = text.replace(/-/g, '+').replace(/_/g, '/');
+  return new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(atob(value), (ch) => ch.charCodeAt(0)));
 }
 
 function uriToLine(uri: string): ParsedThirdPartyLine | null {
   try {
+    if (/^ss:\/\//i.test(uri) && !uri.split('#')[0].includes('@')) {
+      const [payload, fragment] = uri.slice(5).split('#');
+      uri = 'ss://' + decodeBase64(payload) + (fragment ? '#' + fragment : '');
+    }
     const url = new URL(uri);
     const protocol = normalizeType(url.protocol.replace(':', ''));
     if (!protocol) {
@@ -127,21 +96,29 @@ function uriToLine(uri: string): ParsedThirdPartyLine | null {
     }
     const params = url.searchParams;
     const name = decodeURIComponent(url.hash.replace(/^#/, '')) || url.hostname;
-    const username = decodeURIComponent(url.username || '');
-    const password = decodeURIComponent(url.password || '');
+    let username = decodeURIComponent(url.username || '');
+    let password = decodeURIComponent(url.password || '');
+    if (protocol === 'shadowsocks' && username && !password) {
+      const userInfo = username.includes(':') ? username : decodeBase64(username);
+      const colon = userInfo.indexOf(':');
+      if (colon < 1) return null;
+      username = userInfo.slice(0, colon);
+      password = userInfo.slice(colon + 1);
+    }
     const base: LooseRecord = {
       name,
       type: protocol,
-      server: url.hostname,
-      port: url.port,
+      server: url.hostname.replace(/^\[|\]$/g, ''),
+      port: url.port || (url.protocol === 'https:' ? '443' : url.protocol === 'http:' ? '80' : ''),
       uuid: protocol === 'vless' ? username : '',
       username: protocol === 'socks' || protocol === 'http' ? username : '',
-      password: protocol === 'vless' ? '' : (password || username),
+      password: protocol === 'trojan' || protocol === 'hysteria' ? password || username : password,
       method: protocol === 'shadowsocks' ? username.split(':')[0] : '',
       network: params.get('type') || params.get('network') || params.get('net') || '',
       security: params.get('security') || '',
       servername: params.get('sni') || params.get('servername') || params.get('peer') || '',
       flow: params.get('flow') || '',
+      path: params.get('path'), transport_host: params.get('host'), mode: params.get('mode'),
       'client-fingerprint': params.get('fp') || params.get('fingerprint') || '',
       'reality-opts': {
         'public-key': params.get('pbk') || params.get('public-key') || '',
@@ -189,12 +166,19 @@ function recordToLine(value: unknown): ParsedThirdPartyLine | null {
   const outboundType = normalizeType(textValue(data.type ?? data.protocol ?? data.outbound_type));
   const host = textValue(data.server ?? data.host ?? data.address ?? data.addr);
   const port = Number(data.port || 0);
-  if (!outboundType || !host || !port) {
+  if (!outboundType || !host || !Number.isInteger(port) || port < 1 || port > 65535 || /[\s/@?#]/.test(host)) {
     return null;
   }
   const name = textValue(data.name ?? data.remarks ?? data.ps) || `${host}:${port}`;
   const nestedReality = record(data['reality-opts'] ?? data.reality_opts ?? data.reality);
-  const network = textValue(data.network ?? data.net ?? data.transport ?? data.type);
+  const network = textValue(data.network ?? data.net ?? data.transport);
+  const stream: ExitEndpointConfig = network ? { network } : {};
+  if (network === 'xhttp') {
+    const opts = record(data['xhttp-opts']);
+    if (data.path || opts.path) stream.xhttp_path = textValue(data.path ?? opts.path);
+    if (data.transport_host || opts.host) stream.xhttp_host = textValue(data.transport_host ?? opts.host);
+    if (data.mode || opts.mode) stream.xhttp_mode = textValue(data.mode ?? opts.mode);
+  }
   const serverName = textValue(data.servername ?? data.server_name ?? data.sni ?? data.peer);
   const publicKey = textValue(nestedReality['public-key'] ?? nestedReality.public_key ?? data.public_key ?? data.pbk);
   const shortId = textValue(nestedReality['short-id'] ?? nestedReality.short_id ?? data.short_id ?? data.sid);
@@ -209,7 +193,7 @@ function recordToLine(value: unknown): ParsedThirdPartyLine | null {
     host,
     port,
     outboundConfig,
-    streamConfig: network ? { network } : {},
+    streamConfig: stream,
     probeConfig: {},
     confidence: warnings.length === 0 ? 'high' : 'medium',
     warnings,
@@ -233,14 +217,14 @@ function configForType(
     });
   }
   if (outboundType === 'trojan' || outboundType === 'hysteria') {
-    return compact({ password: textValue(data.password ?? data.pass ?? data.auth), server_name: reality.serverName });
+    return compact({ password: credentialValue(data.password ?? data.pass ?? data.auth), server_name: reality.serverName });
   }
   if (outboundType === 'shadowsocks') {
-    return compact({ method: textValue(data.cipher ?? data.method), password: textValue(data.password ?? data.pass) });
+    return compact({ method: textValue(data.cipher ?? data.method), password: credentialValue(data.password ?? data.pass) });
   }
   return compact({
     username: textValue(data.username ?? data.user ?? data.account),
-    password: textValue(data.password ?? data.pass ?? data.auth),
+    password: credentialValue(data.password ?? data.pass ?? data.auth),
   });
 }
 
@@ -289,18 +273,9 @@ function normalizeSecurity(data: LooseRecord, publicKey: string) {
   return data.tls === true || textValue(data.tls) === 'true' ? 'tls' : '';
 }
 
-function parseScalar(value: string) {
-  const trimmed = value.trim();
-  if (trimmed === 'true') {
-    return true;
-  }
-  if (trimmed === 'false') {
-    return false;
-  }
-  if (/^\d+$/.test(trimmed)) {
-    return Number(trimmed);
-  }
-  return cleanImportedScalar(trimmed);
+// 保留密码中的逗号、分号和有效空格，避免按半结构化文本误清理已解码字段。
+function credentialValue(value: unknown) {
+  return typeof value === 'string' ? value : '';
 }
 
 function compact(value: LooseRecord) {
@@ -339,8 +314,4 @@ function guessRegion(name: string) {
   if (/(jp|日本|japan)/i.test(value)) return 'JP';
   if (/(tw|台湾|taiwan)/i.test(value)) return 'TW';
   return '';
-}
-
-function isParsedLine(value: ParsedThirdPartyLine | null): value is ParsedThirdPartyLine {
-  return Boolean(value);
 }

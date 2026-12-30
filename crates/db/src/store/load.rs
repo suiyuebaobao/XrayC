@@ -1,29 +1,51 @@
-//! 内存 StoreData 装载逻辑。
-//! 本文件由数据库拆分任务生成，保持原有 SQL 与流程。
-//! 模块只承载 PgStore 的一个业务切面或共享内部模型。
-//! 公开调用入口仍由 crate root 的 PgStore 与类型导出承担。
-//! 私有 helper 仅提升到 crate 内可见以支持跨模块调用；不引入 API、前端或脚本层行为改动。
-//! 后续维护请优先保持单文件不超过五百行。
-//! 新增 SQL 时应延续原事务边界和返回结构。
-//! 注释使用中文，方便后续子任务继续分工。
-//! 本头部满足前十行中文注释约束。
-use super::dirty::*;
-use super::existence::*;
-use super::line_binding::*;
-use super::probes::*;
+//! PostgreSQL 读模型装载。订阅和完整快照共享拓扑查询及映射。
+//! 该部分绝不查询用户表、用户授权或流量基线，缓存只保留拓扑。
+//! 管理读模型和配置编译入口按需追加用户和基线，避免污染订阅缓存。
 use super::rows::*;
 use super::runtime_helpers::*;
-use super::security::*;
 use crate::*;
-use serde_json::{json, Map, Value};
-use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
-use uuid::Uuid;
+use sqlx::PgConnection;
 
 impl PgStore {
     pub async fn load_store_data(&self) -> Result<StoreData, DbError> {
-        let mut data = StoreData::default();
+        let mut conn = self.pool.acquire().await?;
+        let mut data = Self::read_topology(&mut conn).await?;
+        Self::read_user_rows(&mut conn, &mut data, None, None).await?;
+        for row in sqlx::query_as::<_, SnapshotRow>(
+            r#"
+            SELECT access_line_id, xray_user_key, uplink_total, downlink_total, collected_at
+            FROM access_traffic_snapshots
+            "#,
+        )
+        .fetch_all(&mut *conn)
+        .await?
+        {
+            let snapshot = TrafficSnapshot {
+                access_line_id: row.access_line_id,
+                xray_user_key: row.xray_user_key,
+                uplink_total: to_u64(row.uplink_total),
+                downlink_total: to_u64(row.downlink_total),
+                collected_at: row.collected_at,
+            };
+            data.snapshots.insert(
+                (snapshot.access_line_id, snapshot.xray_user_key.clone()),
+                snapshot,
+            );
+        }
 
+        Ok(data)
+    }
+
+    /// 配置编译仅需要拓扑和用户授权，不需要读取所有用户的累计计数。
+    pub(super) async fn load_heartbeat_data(&self) -> Result<StoreData, DbError> {
+        let mut conn = self.pool.acquire().await?;
+        let mut data = Self::read_topology(&mut conn).await?;
+        Self::read_user_rows(&mut conn, &mut data, None, None).await?;
+        Ok(data)
+    }
+
+    pub(super) async fn read_topology(conn: &mut PgConnection) -> Result<StoreData, DbError> {
+        let mut data = StoreData::default();
         for row in sqlx::query_as::<_, AccessNodeRow>(
             r#"
             SELECT id, name, public_host, public_port, ssh_host, remark, agent_token_hash, status, agent_version,
@@ -40,7 +62,7 @@ impl PgStore {
             FROM access_nodes
             "#,
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await?
         {
             data.access_nodes.insert(
@@ -89,7 +111,7 @@ impl PgStore {
         }
 
         // 多域名 Phase 5b:一次性读全部 node_domains,按节点回填 domains[](保证读侧必含,空则空数组)。
-        self.populate_node_domains_into(&mut data).await?;
+        Self::populate_node_domains_into(conn, &mut data).await?;
 
         for row in sqlx::query_as::<_, ExitPoolRow>(
             r#"
@@ -98,7 +120,7 @@ impl PgStore {
             ORDER BY name
             "#,
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await?
         {
             data.exit_pools.insert(
@@ -136,7 +158,7 @@ impl PgStore {
             ORDER BY p.name, r.name, e.host
             "#,
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await?
         {
             let outbound_type = endpoint_type(&row.outbound_type);
@@ -153,8 +175,8 @@ impl PgStore {
                         "exit_endpoints.port",
                         matches!(outbound_type, EndpointType::Direct),
                     )?,
-                    outbound_config: row.outbound_config,
-                    stream_config: row.stream_config,
+                    outbound_config: crate::ops_secrets::open_exit(row.outbound_config)?,
+                    stream_config: crate::ops_secrets::open_exit(row.stream_config)?,
                     weight: row.weight.max(0) as u32,
                     priority: row.priority.max(0) as u32,
                     allow_new_assignments: row.allow_new_assignments,
@@ -179,7 +201,7 @@ impl PgStore {
             ORDER BY r.name, e.host, e.port
             "#,
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await?
         {
             let outbound_type = endpoint_type(&row.outbound_type);
@@ -195,8 +217,8 @@ impl PgStore {
                     "exit_endpoints.port",
                     matches!(outbound_type, EndpointType::Direct),
                 )?,
-                outbound_config: row.outbound_config,
-                stream_config: row.stream_config,
+                outbound_config: crate::ops_secrets::open_exit(row.outbound_config)?,
+                stream_config: crate::ops_secrets::open_exit(row.stream_config)?,
                 weight: 100,
                 priority: 100,
                 allow_new_assignments: true,
@@ -216,7 +238,7 @@ impl PgStore {
             ORDER BY name
             "#,
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await?
         {
             data.access_lines.insert(
@@ -264,7 +286,7 @@ impl PgStore {
             ORDER BY sort_weight, name, id
             "#,
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await?
         {
             data.line_groups.insert(
@@ -300,7 +322,7 @@ impl PgStore {
             ORDER BY b.line_group_id, b.position, rs.name, rs.id
             "#,
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await?
         {
             if let Some(group) = data.line_groups.get_mut(&row.line_group_id) {
@@ -323,7 +345,7 @@ impl PgStore {
             ORDER BY gl.line_group_id, r.name, e.name, e.id
             "#,
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await?
         {
             if let Some(group) = data.line_groups.get_mut(&row.line_group_id) {
@@ -333,155 +355,10 @@ impl PgStore {
 
         // 分组绑定节点回填:抽到 populate_line_group_binding_nodes_into,
         // 在读模型源头用 EXISTS 过滤掉缺运行态 access_line 的悬挂 id(防订阅整单 422)。
-        self.populate_line_group_binding_nodes_into(&mut data)
-            .await?;
+        Self::populate_line_group_binding_nodes_into(conn, &mut data).await?;
 
-        let mut plan_groups: HashMap<Uuid, Vec<PlanLineGroup>> = HashMap::new();
-        for row in sqlx::query_as::<_, PlanLineGroupRow>(
-            r#"
-            SELECT plg.plan_id, plg.line_group_id,
-                   plg.billing_multiplier::float8 AS billing_multiplier
-            FROM plan_line_groups plg
-            JOIN line_groups lg ON lg.id = plg.line_group_id
-            ORDER BY plg.plan_id, lg.sort_weight, lg.name, plg.line_group_id
-            "#,
-        )
-        .fetch_all(&self.pool)
-        .await?
-        {
-            plan_groups
-                .entry(row.plan_id)
-                .or_default()
-                .push(PlanLineGroup {
-                    line_group_id: row.line_group_id,
-                    billing_multiplier: row.billing_multiplier,
-                });
-        }
-
-        for row in sqlx::query_as::<_, PlanRow>(
-            r#"
-            SELECT id, name, is_default, traffic_limit_bytes, rate_limit_bps,
-                   rate_limit_up_bps, rate_limit_down_bps,
-                   billing_multiplier::float8 AS billing_multiplier,
-                   price_cents, currency, duration_days, sort_weight,
-                   default_line_group_id
-            FROM plans
-            WHERE enabled = TRUE AND is_deleted = FALSE
-            ORDER BY is_default DESC, sort_weight, name
-            "#,
-        )
-        .fetch_all(&self.pool)
-        .await?
-        {
-            let line_groups = plan_groups.remove(&row.id).unwrap_or_default();
-            let line_group_ids = line_groups
-                .iter()
-                .map(|binding| binding.line_group_id)
-                .collect();
-            data.plans.insert(
-                row.id,
-                Plan {
-                    id: row.id,
-                    name: row.name,
-                    is_default: row.is_default,
-                    traffic_limit_bytes: to_traffic_limit(row.traffic_limit_bytes),
-                    rate_limit_bps: to_u64(row.rate_limit_bps),
-                    rate_limit_up_bps: row.rate_limit_up_bps.map(to_u64),
-                    rate_limit_down_bps: row.rate_limit_down_bps.map(to_u64),
-                    billing_multiplier: row.billing_multiplier,
-                    price_cents: row.price_cents,
-                    currency: row.currency,
-                    duration_days: row.duration_days,
-                    sort_weight: row.sort_weight,
-                    line_group_ids,
-                    line_groups,
-                    default_line_group_id: row.default_line_group_id,
-                },
-            );
-        }
-
-        for row in sqlx::query_as::<_, UserRow>(
-            r#"SELECT id, email, xray_user_key, access_credential, disabled, rate_limit_bps, rate_limit_up_bps, rate_limit_down_bps FROM users"#,
-        )
-        .fetch_all(&self.pool)
-        .await?
-        {
-            data.users.insert(
-                row.id,
-                User {
-                    id: row.id,
-                    email: row.email,
-                    xray_user_key: row.xray_user_key,
-                    access_credential: row.access_credential,
-                    disabled: row.disabled,
-                    rate_limit_bps: row.rate_limit_bps.map(to_u64),
-                    rate_limit_up_bps: row.rate_limit_up_bps.map(to_u64),
-                    rate_limit_down_bps: row.rate_limit_down_bps.map(to_u64),
-                },
-            );
-        }
-
-        for row in sqlx::query_as::<_, SubscriptionRow>(
-            r#"
-            SELECT user_id, plan_id, active, expires_at, used_bytes,
-                   limit_bytes
-            FROM user_subscriptions
-            "#,
-        )
-        .fetch_all(&self.pool)
-        .await?
-        {
-            data.subscriptions.insert(
-                row.user_id,
-                UserSubscription {
-                    user_id: row.user_id,
-                    plan_id: row.plan_id,
-                    active: row.active,
-                    expires_at: row.expires_at,
-                    used_bytes: to_u64(row.used_bytes),
-                    limit_bytes: to_traffic_limit(row.limit_bytes),
-                },
-            );
-        }
-
-        for row in sqlx::query_as::<_, TokenRow>(
-            r#"
-                SELECT token, user_id
-                FROM subscription_tokens
-                WHERE revoked_at IS NULL
-                  AND expires_at > now()
-                "#,
-        )
-        .fetch_all(&self.pool)
-        .await?
-        {
-            data.tokens.insert(
-                row.token.clone(),
-                SubscriptionToken {
-                    token: row.token,
-                    user_id: row.user_id,
-                },
-            );
-        }
-
-        for row in sqlx::query_as::<_, UserExitAssignmentRow>(
-            r#"
-            SELECT user_id, access_line_id, exit_pool_id, exit_endpoint_id,
-                   assigned_at, failover_reason
-            FROM user_exit_assignments
-            "#,
-        )
-        .fetch_all(&self.pool)
-        .await?
-        {
-            data.user_exit_assignments.push(UserExitAssignment {
-                user_id: row.user_id,
-                access_line_id: row.access_line_id,
-                exit_pool_id: row.exit_pool_id,
-                exit_endpoint_id: row.exit_endpoint_id,
-                assigned_at: row.assigned_at,
-                failover_reason: row.failover_reason,
-            });
+        for plan in Self::read_public_plans(conn).await? {
+            data.plans.insert(plan.id, plan);
         }
 
         for row in sqlx::query_as::<_, AccessExitProbeStateRow>(
@@ -490,7 +367,7 @@ impl PgStore {
             FROM access_exit_probe_states
             "#,
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await?
         {
             data.access_exit_probe_states.insert(
@@ -500,28 +377,6 @@ impl PgStore {
                     exit_endpoint_id: row.exit_endpoint_id,
                     effective_status: row.effective_status,
                 },
-            );
-        }
-
-        for row in sqlx::query_as::<_, SnapshotRow>(
-            r#"
-            SELECT access_line_id, xray_user_key, uplink_total, downlink_total, collected_at
-            FROM access_traffic_snapshots
-            "#,
-        )
-        .fetch_all(&self.pool)
-        .await?
-        {
-            let snapshot = TrafficSnapshot {
-                access_line_id: row.access_line_id,
-                xray_user_key: row.xray_user_key,
-                uplink_total: to_u64(row.uplink_total),
-                downlink_total: to_u64(row.downlink_total),
-                collected_at: row.collected_at,
-            };
-            data.snapshots.insert(
-                (snapshot.access_line_id, snapshot.xray_user_key.clone()),
-                snapshot,
             );
         }
 

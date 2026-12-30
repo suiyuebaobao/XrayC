@@ -16,7 +16,7 @@ import tempfile
 import time
 from collections import deque
 
-from .common import (Failure, arch, digest, private_file, release_from, require,
+from .common import (Failure, arch, digest, ops_key, private_file, release_from, require,
                      trusted_dir, version_key, fsync)
 
 SERVICES = {"postgres": "postgres", "web": "web", "api": "app", "worker": "app"}
@@ -187,6 +187,7 @@ class Runtime:
         trusted_dir(self.release_dir)
         self.rel = release_from(self.release_dir)
         require(self.rel["version"] == version, "invalid_release")
+        self.needs_ops_key = b"XRAYC_OPS_ENCRYPTION_KEY_FILE:" in (self.release_dir / "compose.yaml").read_bytes()
         self.project = "xrcp_" + state["owner"]
         self.port = state["port"]
         self.target = state["public_url"] or f"http://127.0.0.1:{self.port}"
@@ -198,6 +199,19 @@ class Runtime:
                     "XRC_DATA": str(base / "data"), "XRC_BOOT": str(base / "handoff/bootstrap"),
                     "XRC_BACKUPS": str(base / "backups")}
         self.env.update({"XRC_" + k.upper(): v["ref"] for k, v in self.rel["images"].items()})
+        # 不恢复 Compose 任意环境变量继承，只允许传入有效的正整数连接池参数。
+        for name in ("DATABASE_MAX_CONNECTIONS", "WORKER_DATABASE_MAX_CONNECTIONS",
+                     "DATABASE_ACQUIRE_TIMEOUT_SECONDS", "DATABASE_IDLE_TIMEOUT_SECONDS"):
+            raw = os.environ.get(name, "")
+            if re.fullmatch(r"[1-9][0-9]{0,9}", raw) and int(raw) <= 4294967295:
+                self.env[name] = raw
+
+    def upgrade_key(self, previous, *, create=False):
+        # 只有首次从不使用运维密钥的版本升级时，才允许在冷备完成后生成密钥。
+        if self.needs_ops_key:
+            first = not previous.needs_ops_key
+            if not first or create or os.path.lexists(self.base / "data/secrets/ops-key"):
+                ops_key(self.base, create=first and create)
 
     def images(self):
         # 逐个预检所有标签，后续导入不得覆盖另一个实例的同名镜像。
@@ -245,6 +259,8 @@ class Runtime:
             require((d / "postgres/PG_VERSION").read_text().strip() == "16", "unsupported_database")
         for secret in ("api-jwt", "app-db", "pg-admin"):
             private_file(d / "secrets" / secret, 0 if secret == "api-jwt" else 70)
+        if self.needs_ops_key:
+            ops_key(self.base)
 
     @staticmethod
     def running(item):

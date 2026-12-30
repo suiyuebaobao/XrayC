@@ -149,51 +149,71 @@ async fn test_apply_config_does_not_replace_xray_when_limiter_plan_write_fails()
 }
 
 #[tokio::test]
-async fn test_apply_config_replaces_xray_and_degrades_when_limiter_command_fails() {
-    // P1-2 修复:限速整形命令(tc/iptables)失败时**优雅降级**——跳过整形但仍继续 apply、
-    // 替换 xray 配置并 reload,绝不让整次 apply 中止(否则新配置不落地、节点永不收敛)。
-    // 对比历史行为(命令失败即整次 apply 失败、不替换 xray、上报 success:false)。
+async fn test_apply_config_restores_old_limiter_after_partial_command_failure() {
+    // 模拟部分 tc 命令已执行，新用户级限速命令失败；只能从旧缓存重建原规则。
     let _path_guard = PATH_LOCK.get_or_init(|| Mutex::new(())).lock().await;
     let (base_url, request) = spawn_one_shot_server().await;
-    let dir = tempdir().expect("tempdir");
-    install_fake_limiter_commands(dir.path().join("bin"), false);
+    let dir = tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let log = dir.path().join("executed");
+    install_fake_limiter_commands(bin.clone());
     let original_path = std::env::var("PATH").unwrap_or_default();
-    let _env_guard = EnvVarGuard::set(
-        "PATH",
-        format!("{}:{original_path}", dir.path().join("bin").display()),
-    );
+    let _env_guard = EnvVarGuard::set("PATH", format!("{}:{original_path}", bin.display()));
     let mut settings = test_settings(base_url, dir.path());
     settings.rate_limiter_enabled = true;
-    fs::write(&settings.xray_config_path, "previous-good-config").expect("write previous config");
-    let client =
-        AgentClient::new(&settings.control_plane_url, &settings.node_token).expect("client builds");
+    settings.xray_reload_command = r#"touch "$XRAYC_XRAY_CONFIG.reloaded""#.into();
+    let mut old = sample_config();
+    old.rate_limits = single_user_limit();
+    let previous = &mut old.rate_limits[0];
+    previous.rate_limit_bps = 5_000_000;
+    previous.rate_limit_up_bps = 5_000_000;
+    previous.rate_limit_down_bps = 5_000_000;
+    fs::write(&settings.xray_config_path, "{}").unwrap();
+    super::super::cache::persist_active_config_cache(
+        &settings,
+        Some("old".into()),
+        Some(old.clone()),
+    );
+    let cache = fs::read(&settings.agent_state_path).unwrap();
+    reconcile_limiter(&settings, &old.rate_limits, true)
+        .await
+        .unwrap();
+    let plan = fs::read(&settings.rate_limiter_plan_path).unwrap();
+    write_executable(
+        bin.join("tc"),
+        &format!(
+            r#"#!/bin/sh
+echo "$*" >> '{}'
+case "$*" in *"rate 25mbit"*) exit 1 ;; esac
+"#,
+            log.display()
+        ),
+    );
+    let client = AgentClient::new(&settings.control_plane_url, &settings.node_token).unwrap();
     let mut config = sample_config();
     config.rate_limits = single_user_limit();
-
-    let applied = apply_config(
+    assert!(!apply_config(
         &client,
         &settings,
         RuntimeCore::Xray,
         "v-limiter-command-fails",
-        &config,
+        &config
     )
     .await
-    .expect("apply succeeds after limiter degradation");
-
-    assert!(
-        applied,
-        "限速命令失败应降级并继续 apply(不中止整次配置下发)"
+    .unwrap());
+    assert_eq!(
+        fs::read_to_string(&settings.xray_config_path).unwrap(),
+        "{}"
     );
-    assert_ne!(
-        fs::read_to_string(&settings.xray_config_path).expect("xray config written"),
-        "previous-good-config",
-        "降级后新 xray 配置应已写入(不再是旧配置)"
-    );
-    let request = request.await.expect("server task joins");
-    assert!(
-        request.contains(r#""success":true"#),
-        "限速降级不影响 apply 本身成功,应上报 success:true"
-    );
+    assert_eq!(fs::read(&settings.agent_state_path).unwrap(), cache);
+    assert_eq!(fs::read(&settings.rate_limiter_plan_path).unwrap(), plan);
+    assert!(!dir.path().join("config.json.reloaded").exists());
+    let executed = fs::read_to_string(log).unwrap();
+    assert!(executed.find("rate 25mbit").unwrap() < executed.find("rate 5mbit").unwrap());
+    let request = request.await.unwrap();
+    assert!(request.contains(r#""success":false"#));
+    assert!(request.contains("apply runtime limiter rules"));
+    assert!(!request.contains("config inconsistent"));
 }
 
 #[tokio::test]
@@ -287,7 +307,8 @@ async fn test_apply_config_dry_run_simulates_independent_multi_user_limiter_rule
 fn single_user_limit() -> Vec<UserRateLimit> {
     vec![UserRateLimit {
         user_id: "user-a".to_string(),
-        xray_user_key: "u-a@xrayc.local".to_string(),
+        // 与 sample_config() 的用户对应，避免被真实的单核心拆分器过滤。
+        xray_user_key: "user-1".to_string(),
         rate_limit_bps: 25_000_000,
         rate_limit_up_bps: 25_000_000,
         rate_limit_down_bps: 25_000_000,
@@ -296,13 +317,12 @@ fn single_user_limit() -> Vec<UserRateLimit> {
     }]
 }
 
-fn install_fake_limiter_commands(bin_dir: std::path::PathBuf, tc_succeeds: bool) {
+fn install_fake_limiter_commands(bin_dir: std::path::PathBuf) {
     fs::create_dir_all(&bin_dir).expect("create fake bin");
     write_executable(bin_dir.join("iptables"), "#!/bin/sh\nexit 0\n");
     write_executable(bin_dir.join("ip"), "#!/bin/sh\nexit 0\n");
     write_executable(bin_dir.join("modprobe"), "#!/bin/sh\nexit 0\n");
-    let tc_exit = if tc_succeeds { 0 } else { 1 };
-    write_executable(bin_dir.join("tc"), &format!("#!/bin/sh\nexit {tc_exit}\n"));
+    write_executable(bin_dir.join("tc"), "#!/bin/sh\nexit 0\n");
 }
 
 fn write_executable(path: std::path::PathBuf, content: &str) {
@@ -335,5 +355,49 @@ impl Drop for EnvVarGuard {
         } else {
             std::env::remove_var(self.key);
         }
+    }
+}
+
+#[tokio::test]
+async fn idle_nodes_skip_shaping_but_stale_plans_still_require_cleanup() {
+    let _path_guard = PATH_LOCK.get_or_init(|| Mutex::new(())).lock().await;
+    let dir = tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let marker = dir.path().join("touched");
+    install_fake_limiter_commands(bin.clone());
+    write_executable(
+        bin.join("tc"),
+        &format!("#!/bin/sh\necho called >> '{}'\n", marker.display()),
+    );
+    let original_path = std::env::var("PATH").unwrap_or_default();
+    let _env_guard = EnvVarGuard::set("PATH", format!("{}:{original_path}", bin.display()));
+    for (n, expect_cleanup) in [(1, false), (2, false), (3, true), (4, true)] {
+        let (base_url, request) = spawn_one_shot_server().await;
+        let mut settings = test_settings(base_url, dir.path());
+        settings.rate_limiter_enabled = true;
+        if n == 4 {
+            // 运行配置中已有用户，计划与缓存都缺失时不能误当成首次安装。
+            fs::remove_file(&marker).unwrap();
+            fs::remove_file(&settings.agent_state_path).unwrap();
+            fs::remove_file(&settings.rate_limiter_plan_path).unwrap();
+        } else if expect_cleanup {
+            fs::write(
+                &settings.rate_limiter_plan_path,
+                "# legacy plan with outstanding shaping",
+            )
+            .unwrap();
+        }
+        let client = AgentClient::new(&settings.control_plane_url, &settings.node_token).unwrap();
+        assert!(apply_config(
+            &client,
+            &settings,
+            RuntimeCore::Xray,
+            &format!("v{n}"),
+            &sample_config()
+        )
+        .await
+        .unwrap());
+        assert_eq!(marker.exists(), expect_cleanup);
+        assert!(request.await.unwrap().contains(r#""success":true"#));
     }
 }

@@ -28,6 +28,25 @@ impl PgStore {
         reboot_result: Option<(Uuid, String, String)>,
     ) -> Result<(), DbError> {
         let mut tx = self.pool.begin().await?;
+        Self::record_agent_kernel_and_reboot_status_on(
+            &mut tx,
+            access_node_id,
+            kernel_connmark_available,
+            kernel_upgrade_pending,
+            reboot_result,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(super) async fn record_agent_kernel_and_reboot_status_on(
+        conn: &mut sqlx::PgConnection,
+        access_node_id: Uuid,
+        kernel_connmark_available: Option<bool>,
+        kernel_upgrade_pending: Option<bool>,
+        reboot_result: Option<(Uuid, String, String)>,
+    ) -> Result<(), DbError> {
         // 内核软状态:只有本次上报带值才刷新,缺省保留原值(向后兼容旧 agent)。
         // 任一字段有值即更新 kernel_status_last_report_at,供面板展示"最近上报时刻"。
         if kernel_connmark_available.is_some() || kernel_upgrade_pending.is_some() {
@@ -43,7 +62,7 @@ impl PgStore {
             .bind(access_node_id)
             .bind(kernel_connmark_available)
             .bind(kernel_upgrade_pending)
-            .execute(&mut *tx)
+            .execute(&mut *conn)
             .await?;
         }
 
@@ -65,11 +84,10 @@ impl PgStore {
             .bind(request_id)
             .bind(status)
             .bind(message)
-            .execute(&mut *tx)
+            .execute(&mut *conn)
             .await?;
         }
 
-        tx.commit().await?;
         Ok(())
     }
 

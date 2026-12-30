@@ -15,40 +15,21 @@ test('公共首页和平台介绍页可访问', async ({ page }) => {
 });
 
 test('注册页可访问并展示注册安全字段', async ({ page }) => {
-  await page.route('**/api/auth/security', async (route) => {
-    await route.fulfill({
-      contentType: 'application/json',
-      body: JSON.stringify({
-        success: true,
-        data: {
-          require_invite_code: true,
-          captcha: {
-            register_enabled: false,
-            user_login_enabled: false,
-            admin_login_enabled: false,
-          },
-          email_verification: {
-            enabled: true,
-            allowed_domains: ['example.test'],
-            cooldown_seconds: 60,
-          },
-          login_guard: {
-            enabled: true,
-            failure_threshold: 5,
-            lock_minutes: 5,
-          },
-        },
-      }),
-    });
-  });
-
+  const security = page.waitForResponse(r => new URL(r.url()).pathname === '/api/auth/security');
   await page.goto('/register');
   await expect(page.getByRole('heading', { name: '创建账号' })).toBeVisible();
   await expect(page.getByPlaceholder('user@example.com')).toBeVisible();
   await expect(page.getByPlaceholder('至少 8 位')).toBeVisible();
   await expect(page.getByPlaceholder('可填写邀请人提供的邀请码')).toBeVisible();
-  await expect(page.getByRole('button', { name: '发送邮箱验证码' })).toBeVisible();
-  await expect(page.getByText('当前仅允许以下邮箱域名注册：example.test')).toBeVisible();
+  const response = await security;
+  expect(response.status()).toBe(200);
+  const result = await response.json();
+  const policy = (result.data ?? result).email_verification;
+  expect(typeof policy.enabled).toBe('boolean');
+  await expect(page.getByRole('button', { name: '发送邮箱验证码' })).toHaveCount(policy.enabled ? 1 : 0);
+  if (policy.enabled && policy.allowed_domains?.length) {
+    for (const item of policy.allowed_domains) await expect(page.getByText(item, { exact: false }).first()).toBeVisible();
+  }
   await expect(page.getByRole('button', { name: '注册并领取基础套餐' })).toBeVisible();
   await expect(page.getByRole('link', { name: '返回登录' })).toBeVisible();
 });

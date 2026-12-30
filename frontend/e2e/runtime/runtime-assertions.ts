@@ -41,12 +41,7 @@ export async function assertNoFakeZeroRuntimeCards(page: Page, summary: Operatio
 
 export function assertSubscriptionLines(page: Page, subscription: SubscriptionInfo) {
   if (subscription.visibleLines.length === 0) {
-    return Promise.all([
-      expectVisibleText(page, '名称'),
-      expectVisibleText(page, '地区'),
-      expectVisibleText(page, '客户端连接地址'),
-      expectVisibleText(page, '协议'),
-    ]);
+    return expect(page.getByTestId('subscription-empty')).toContainText(/已过期|流量已用尽|暂无已同步/);
   }
 
   const line = subscription.visibleLines[0];

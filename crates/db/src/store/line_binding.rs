@@ -109,6 +109,9 @@ async fn reconcile_pool_lines_in_tx(
     Ok(disabled_line_ids)
 }
 
+// 历史存量选择方式仅在读写兼容层支持，单用户与集合授权必须使用同一判断。
+pub(crate) const FIXED_MAPPING_NAMES: &[&str] = &["hash", "stable_hash"];
+
 pub(crate) fn choose_exit_endpoint_for_strategy(
     user_id: Uuid,
     access_line_id: Uuid,
@@ -132,7 +135,7 @@ pub(crate) fn choose_exit_endpoint_for_strategy(
     });
 
     match strategy.trim().to_ascii_lowercase().as_str() {
-        "hash" | "stable_hash" => {
+        name if FIXED_MAPPING_NAMES.contains(&name) => {
             let index =
                 ((user_id.as_u128() ^ access_line_id.as_u128()) % (ordered.len() as u128)) as usize;
             ordered.get(index).map(|item| item.exit_endpoint_id)

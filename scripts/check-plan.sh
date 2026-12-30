@@ -21,7 +21,11 @@ cd "$repo_root"
 
 default_test_field_encryption_keys="new:BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ,old:AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM,test:unit-test-field-key"
 
-mapfile -t changed_files < <(
+# macOS 自带的 Bash 3.2 没有 mapfile，逐行读取并保留带空格的路径。
+changed_files=()
+while IFS= read -r path; do
+  changed_files+=("$path")
+done < <(
   {
     git -c core.quotepath=false diff --name-only HEAD 2>/dev/null || true
     git -c core.quotepath=false diff --name-only --cached HEAD 2>/dev/null || true
@@ -132,7 +136,7 @@ commands=()
 
 add_command() {
   local command="$1"
-  for existing in "${commands[@]}"; do
+  for existing in ${commands[@]+"${commands[@]}"}; do
     [[ "$existing" == "$command" ]] && return 0
   done
   commands+=("$command")

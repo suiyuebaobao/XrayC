@@ -104,6 +104,7 @@ def dispatch(args, bundle, base, state):
         elif action == "stop":
             runtime.stop()
         elif action == "restart":
+            runtime.validate_data()
             runtime.stop()
             runtime.up()
         elif action == "backup":

@@ -232,7 +232,7 @@ impl PgStore {
     /// 从 load_store_data 抽出,既守住 load.rs 的 550 行硬上限,又把多域名读侧落点集中本模块。
     /// 只回填已存在于 data.access_nodes 的节点;读侧契约由 AccessNode.domains 默认空数组保证必含。
     pub(crate) async fn populate_node_domains_into(
-        &self,
+        conn: &mut sqlx::PgConnection,
         data: &mut StoreData,
     ) -> Result<(), DbError> {
         for row in sqlx::query_as::<_, NodeDomainViewRow>(
@@ -242,7 +242,7 @@ impl PgStore {
             ORDER BY access_node_id, created_at ASC, id ASC
             "#,
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await?
         {
             if let Some(node) = data.access_nodes.get_mut(&row.access_node_id) {
@@ -267,7 +267,7 @@ impl PgStore {
     /// 422「没有可用线路」,且管理端读模型透出后前端反选不掉、replace 又拒失效 id。这里在读模型
     /// 源头用 EXISTS 过滤掉缺运行态线路的悬挂行,让订阅与管理端同时永不被悬挂 id 污染(防御、幂等)。
     pub(crate) async fn populate_line_group_binding_nodes_into(
-        &self,
+        conn: &mut sqlx::PgConnection,
         data: &mut StoreData,
     ) -> Result<(), DbError> {
         for row in sqlx::query_as::<_, super::rows::LineGroupBindingNodeRow>(
@@ -278,7 +278,7 @@ impl PgStore {
             ORDER BY lgbn.line_group_id, lgbn.position, lgbn.entry_exit_binding_id
             "#,
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *conn)
         .await?
         {
             if let Some(group) = data.line_groups.get_mut(&row.line_group_id) {

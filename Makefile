@@ -323,6 +323,7 @@ check-panel:
 	@python3 -I -B scripts/test-panel-registry.py
 	@python3 -I -B scripts/test-panel-github.py
 	@python3 -B scripts/test-panel-lifecycle.py
+	@python3 -I -B scripts/test-panel-ops.py
 
 package-docker-artifacts:
 	mkdir -p $(ARTIFACT_DIR)

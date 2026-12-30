@@ -32,9 +32,9 @@ impl PgStore {
         user_id: Uuid,
     ) -> Result<serde_json::Value, DbError> {
         let block_unhealthy_lines = self.subscription_blocks_unhealthy_lines().await?;
-        self.sync_user_access_line_assignments(user_id).await?;
-        self.sync_user_exit_assignments(user_id).await?;
-        let data = self.load_store_data_for_user_assignments(user_id).await?;
+        self.sync_subscription_assignments(user_id, block_unhealthy_lines)
+            .await?;
+        let data = self.load_store_data_for_single_user(user_id, None).await?;
         Ok(user_subscription_json_for_user_with_probe_policy(
             &data,
             user_id,

@@ -8,6 +8,7 @@ import { backupApi } from './api/clients/backup';
 import { billingApi } from './api/clients/billing';
 import { operationsApi } from './api/clients/operations';
 import { paymentApi } from './api/clients/payment';
+import { exitBatchApi } from './api/clients/exitBatch';
 import { routingApi } from './api/clients/routing';
 
 export type * from './api/types';
@@ -18,6 +19,7 @@ export const apiClient = {
   ...authApi,
   ...operationsApi,
   ...routingApi,
+  ...exitBatchApi,
   ...billingApi,
   ...paymentApi,
   ...backupApi,

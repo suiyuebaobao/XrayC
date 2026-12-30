@@ -48,3 +48,46 @@ wait_http_200() {
   done
   return 1
 }
+
+# 只在首次启用时创建独立运维密钥。旧模板重装不覆盖已有密钥或 .env。
+# 分开部署多个后端时通过 --ops-key-file 分发同一私有文件，不在命令行上传递明文。
+validate_install_ops_key() {
+  local path="$1" mode
+  [ -f "$path" ] && [ ! -L "$path" ] && [ -O "$path" ] || die "运维密钥必须是当前用户持有的普通文件"
+  mode="$(stat -c '%h:%a' "$path" 2>/dev/null || stat -f '%l:%Lp' "$path")"
+  [[ "$mode" == "1:400" || "$mode" == "1:600" ]] || die "请将独立运维密钥权限设置为 0400 或 0600"
+  # 32 字节的 Base64（含可选填充），不把文件内容放到参数或日志。
+  LC_ALL=C awk 'NR != 1 || (length != 43 && length != 44) { exit 1 }
+    length == 44 && substr($0,44,1)!="=" {exit 1}
+    substr($0,43,1)!~/^[AEIMQUYcgkosw048]$/ {exit 1}
+    substr($0,1,43)!~/^[A-Za-z0-9+\/]+$/ && substr($0,1,43)!~/^[A-Za-z0-9_-]+$/ {exit 1}
+    END { if (NR != 1) exit 1 }' "$path" || die "运维密钥必须为 32 字节的 Base64 编码"
+}
+
+ensure_install_ops_key() (
+  umask 077
+  local root="$1" key="$1/secrets/ops-key" supplied="${XRAYC_INSTALL_OPS_KEY_FILE:-}" temp
+  [ ! -L "$root" ] && [ ! -L "$root/secrets" ] && [ ! -L "$root/.env" ] &&
+    [ ! -L "$root/docker-compose.yml" ] && [ ! -L "$key" ] || die "安装目录不允许使用链接"
+  install -d -m 700 "$root" "$root/secrets"
+  if [ -n "$supplied" ]; then validate_install_ops_key "$supplied"; fi
+  if [ -e "$key" ]; then
+    validate_install_ops_key "$key"
+    [ -z "$supplied" ] || cmp -s "$supplied" "$key" || die "拒绝替换已存在的运维密钥"
+    return 0
+  fi
+  if [ -z "$supplied" ] && [ -f "$root/docker-compose.yml" ] &&
+      grep -Fq 'XRAYC_OPS_ENCRYPTION_KEY_FILE:' "$root/docker-compose.yml"; then
+    die "已有实例缺少运维密钥，请从对应备份恢复"
+  fi
+  temp="$(mktemp "$root/secrets/.ops-key.XXXXXXXX")"
+  trap 'rm -f -- "$temp"' EXIT
+  if [ -n "$supplied" ]; then
+    cat -- "$supplied" > "$temp"
+  else
+    openssl rand -base64 32 > "$temp"
+  fi
+  chmod 400 "$temp"
+  validate_install_ops_key "$temp"
+  ln "$temp" "$key" || die "运维密钥安装失败"
+)

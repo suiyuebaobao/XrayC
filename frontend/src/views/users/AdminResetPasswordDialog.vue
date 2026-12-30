@@ -54,6 +54,7 @@ watch(
       formRef.value?.clearValidate();
     }
   },
+  { immediate: true },
 );
 
 function close() {
